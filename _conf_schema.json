@@ -1,0 +1,325 @@
+{
+  "enabled": {
+    "description": "插件总开关",
+    "hint": "关闭后不会自动连接直播间；仍可用 /biliwelcome start 手动启动。",
+    "type": "bool",
+    "default": true
+  },
+  "connection": {
+    "description": "直播间连接",
+    "type": "object",
+    "items": {
+      "room_id": {
+        "description": "直播间号（旧版兼容）",
+        "hint": "多房间请在 WebUI「B站欢迎配置 → 直播间」管理；这里只用于首次迁移旧配置。",
+        "type": "int",
+        "default": 0
+      },
+      "anchor_uid": {
+        "description": "主播 UID（旧版兼容）",
+        "hint": "多房间请在 WebUI 添加；这里只用于首次迁移旧配置。",
+        "type": "int",
+        "default": 0
+      },
+      "auto_start": {
+        "description": "插件加载后自动连接",
+        "type": "bool",
+        "default": true
+      },
+      "debug": {
+        "description": "调试日志",
+        "hint": "输出收到的原始 cmd 和心跳人气值，排障时开启。",
+        "type": "bool",
+        "default": false
+      },
+      "reconnect_max": {
+        "description": "最大重连间隔（秒）",
+        "type": "int",
+        "default": 300,
+        "slider": {
+          "min": 30,
+          "max": 600,
+          "step": 10
+        }
+      },
+      "live_check_interval": {
+        "description": "开播检测间隔（秒）",
+        "hint": "定时查询直播状态：开播自动进入，下播/未开播自动退出（断开弹幕连接）。",
+        "type": "int",
+        "default": 60,
+        "slider": {
+          "min": 15,
+          "max": 600,
+          "step": 15
+        }
+      }
+    }
+  },
+  "account": {
+    "description": "B站账号",
+    "type": "object",
+    "items": {
+      "cookie": {
+        "description": "整段 Cookie",
+        "hint": "可粘贴浏览器里的 SESSDATA=...; bili_jct=...; buvid3=...; DedeUserID=...。推荐用 /biliwelcome login 扫码，凭据会存到插件数据目录。",
+        "type": "text",
+        "default": "",
+        "secret": true
+      }
+    }
+  },
+  "welcome": {
+    "description": "进房欢迎",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启进房欢迎",
+        "type": "bool",
+        "default": true
+      },
+      "welcome_templates": {
+        "description": "普通欢迎模板",
+        "hint": "一行一条，随机选一条。变量：{uname} {uid} {room_id} {guard} {up_name} {time}",
+        "type": "text",
+        "default": "欢迎 {uname} 来到直播间~"
+      },
+      "welcome_cooldown": {
+        "description": "同一观众欢迎冷却（秒）",
+        "type": "int",
+        "default": 600,
+        "slider": {
+          "min": 0,
+          "max": 3600,
+          "step": 30
+        }
+      },
+      "guard_enabled": {
+        "description": "大航海专属欢迎",
+        "hint": "舰长/提督/总督进房时使用下面的专属模板。",
+        "type": "bool",
+        "default": true
+      },
+      "guard_templates": {
+        "description": "大航海欢迎模板",
+        "type": "object",
+        "items": {
+          "captain": {
+            "description": "舰长",
+            "type": "string",
+            "default": "欢迎舰长 {uname} 回家！"
+          },
+          "commander": {
+            "description": "提督",
+            "type": "string",
+            "default": "欢迎提督 {uname} 回家！"
+          },
+          "governor": {
+            "description": "总督",
+            "type": "string",
+            "default": "欢迎总督 {uname} 回家！"
+          }
+        }
+      },
+      "ignore_uids": {
+        "description": "忽略的 B 站 UID",
+        "hint": "这些用户进房/互动时不自动回复，例如机器人自己的账号。",
+        "type": "list",
+        "default": []
+      }
+    }
+  },
+  "thanks": {
+    "description": "自动感谢",
+    "type": "object",
+    "items": {
+      "follow_enabled": {
+        "description": "关注感谢",
+        "type": "bool",
+        "default": true
+      },
+      "follow_template": {
+        "description": "关注感谢模板",
+        "type": "string",
+        "default": "感谢 {uname} 的关注~"
+      },
+      "share_enabled": {
+        "description": "分享感谢",
+        "type": "bool",
+        "default": true
+      },
+      "share_template": {
+        "description": "分享感谢模板",
+        "type": "string",
+        "default": "感谢分享直播间~"
+      },
+      "gift_enabled": {
+        "description": "礼物感谢",
+        "type": "bool",
+        "default": true
+      },
+      "gift_template": {
+        "description": "礼物感谢模板",
+        "hint": "变量：{uname} {gift_name} {gift_num} {price}",
+        "type": "string",
+        "default": "感谢 {uname} 送出的 {gift_name} ×{gift_num}！"
+      },
+      "gift_min_price": {
+        "description": "礼物最低价格（元）",
+        "hint": "低于该价格的礼物不感谢，0 表示都感谢。",
+        "type": "float",
+        "default": 0.0
+      },
+      "guard_buy_enabled": {
+        "description": "上舰感谢",
+        "type": "bool",
+        "default": true
+      },
+      "guard_buy_template": {
+        "description": "上舰感谢模板",
+        "hint": "变量：{uname} {guard}",
+        "type": "string",
+        "default": "感谢 {uname} 开通{guard}！"
+      },
+      "like_enabled": {
+        "description": "点赞感谢",
+        "type": "bool",
+        "default": true
+      },
+      "like_template": {
+        "description": "点赞感谢模板",
+        "type": "string",
+        "default": "感谢 {uname} 的点赞~"
+      },
+      "like_cooldown": {
+        "description": "同一观众点赞冷却（秒）",
+        "type": "int",
+        "default": 60
+      }
+    }
+  },
+  "ai": {
+    "description": "AI 欢迎语",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "用大模型生成欢迎语",
+        "hint": "只用于进房欢迎/大航海欢迎；失败或超时会自动回退模板。",
+        "type": "bool",
+        "default": false
+      },
+      "mode": {
+        "description": "AI 接入方式",
+        "type": "string",
+        "options": ["astrbot", "custom"],
+        "labels": ["使用 AstrBot 模型提供商", "自定义 OpenAI 兼容 API"],
+        "default": "astrbot"
+      },
+      "provider_id": {
+        "description": "AstrBot 模型提供商",
+        "hint": "选“使用 AstrBot 模型提供商”时生效；留空使用当前默认聊天模型。",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider"
+      },
+      "base_url": {
+        "description": "API Base URL",
+        "hint": "选“自定义 OpenAI 兼容 API”时生效。例如 OpenAI: https://api.openai.com/v1；DeepSeek: https://api.deepseek.com/v1。",
+        "type": "string",
+        "default": "https://api.openai.com/v1"
+      },
+      "api_key": {
+        "description": "API Key",
+        "hint": "只保存在 AstrBot 插件配置里；WebUI 不回显，留空表示保持原值。",
+        "type": "string",
+        "default": "",
+        "secret": true
+      },
+      "model": {
+        "description": "模型名称",
+        "hint": "例如 gpt-4o-mini、deepseek-chat、qwen-plus。",
+        "type": "string",
+        "default": "gpt-4o-mini"
+      },
+      "temperature": {
+        "description": "Temperature",
+        "type": "float",
+        "default": 0.7,
+        "slider": {
+          "min": 0,
+          "max": 2,
+          "step": 0.1
+        }
+      },
+      "max_tokens": {
+        "description": "最大 Token 数",
+        "type": "int",
+        "default": 80
+      },
+      "ai_system_prompt": {
+        "description": "系统提示词",
+        "type": "text",
+        "default": "你是直播间欢迎助手，语气热情、简短、自然。"
+      },
+      "ai_max_chars": {
+        "description": "AI 文案字数上限",
+        "type": "int",
+        "default": 25
+      },
+      "timeout": {
+        "description": "AI 超时（秒）",
+        "type": "float",
+        "default": 8.0
+      }
+    }
+  },
+  "send": {
+    "description": "发送控制",
+    "type": "object",
+    "items": {
+      "interval": {
+        "description": "两条弹幕最小间隔（秒）",
+        "type": "float",
+        "default": 1.2
+      },
+      "max_chars": {
+        "description": "单条弹幕最大字符数",
+        "hint": "B 站普通账号一般 20 字，大航海账号可尝试 30。超长会被 B 站拒绝。",
+        "type": "int",
+        "default": 20,
+        "slider": {
+          "min": 5,
+          "max": 40,
+          "step": 1
+        }
+      },
+      "retry": {
+        "description": "发送失败重试次数",
+        "type": "int",
+        "default": 2
+      },
+      "dry_run": {
+        "description": "只看日志不真发",
+        "hint": "开启后所有欢迎/感谢只写日志，不会发到直播间。",
+        "type": "bool",
+        "default": false
+      },
+      "queue_size": {
+        "description": "发送队列上限",
+        "type": "int",
+        "default": 50
+      }
+    }
+  },
+  "commands": {
+    "description": "指令权限",
+    "type": "object",
+    "items": {
+      "admin_uids": {
+        "description": "额外管理员 ID",
+        "hint": "这些平台用户 ID 也可以使用 /biliwelcome 指令；AstrBot 管理员和 WebChat 默认可用。",
+        "type": "list",
+        "default": []
+      }
+    }
+  }
+}

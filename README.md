@@ -1,2 +1,301 @@
 # astrbot_plugin_bili_welcome
-这是 Astrbot B站直播间欢迎插件
+
+AstrBot 多直播间运营插件，面向 B 站直播间提供进房欢迎、互动感谢、模板化文案、AI 欢迎语和开播状态联动。
+
+- 适配 AstrBot `>=4.16,<5`
+- 单账号多直播间
+- 每房间独立模板与运行状态
+- WebUI 可视化管理
+- 支持扫码登录与自定义 OpenAI 兼容模型
+
+---
+
+## 概述
+
+插件以 AstrBot `Star` 插件形式运行，在插件进程内维护一条或多条 B 站直播间 WebSocket 长连接，并将直播事件归一化为统一事件模型后执行欢迎/感谢策略。
+
+同一 B 站账号可同时服务多个直播间；每个直播间拥有独立的连接、开播检测、冷却表、统计与模板覆盖，互不阻塞。
+
+## 核心能力
+
+### 直播间会话
+
+- 一个账号并发监听多个直播间
+- 每个房间独立 `LiveClient`、心跳、重连、开播检测任务
+- 单房间异常不影响其他房间
+- 旧版单房间配置自动迁移为 `rooms.json`
+
+### 事件处理
+
+- 进房欢迎
+- 关注、分享、礼物、上舰/大航海、点赞感谢
+- 大航海专属欢迎模板（舰长/提督/总督）
+- 按用户冷却
+- 同批次礼物去重
+- 自身账号事件过滤
+
+### 文案与模板
+
+- 模板变量：`{uname}`、`{uid}`、`{room_id}`、`{guard}`、`{up_name}`、`{gift_name}`、`{gift_num}`、`{price}`、`{time}`
+- 普通欢迎支持多行模板随机选择
+- 每房间可覆盖欢迎/感谢/AI 配置，未覆盖字段继承全局默认
+- 发送前统一清洗、去换行、按字符数截断
+
+### AI 欢迎语
+
+支持两种接入方式：
+
+1. **AstrBot 模型提供商**：复用 AstrBot 已配置的对话模型
+2. **自定义 OpenAI 兼容 API**：配置 Base URL、API Key、模型、temperature、max_tokens
+
+AI 生成失败、超时或返回空内容时自动回退模板；WebUI 提供不发送的生成测试，以及“AI 生成后真实发送”的测试链路。
+
+### 开播状态联动
+
+按可配置间隔轮询直播间 `live_status`：
+
+- `live_status = 1`：建立该房间弹幕连接，进入直播间
+- `live_status = 0`：断开该房间弹幕连接，退出直播间，等待下次开播
+
+B 站未向普通观众提供显式“退出直播间”接口，因此“退出”在协议层的实现是关闭该房间的弹幕 WebSocket；不会发送退出消息，也不影响同账号其他房间。
+
+### 发送控制
+
+- 全局发送队列
+- 可配置最小发送间隔
+- 失败重试
+- 超长/重复类错误快速失败
+- `dry_run` 模式仅记录日志
+- 单条弹幕字符数上限控制
+
+### WebUI
+
+AstrBot 插件可视化视图，包含：
+
+- 概览：连接数、房间数、发送统计、最近事件、最后错误
+- 账号：扫码登录、账号状态、发弹幕权限
+- 直播间：添加/删除/启停、UID 反查房间号、开播状态
+- 模板：每房间独立欢迎/感谢/AI 覆盖
+- AI：提供商选择或自定义 API、生成测试
+- 测试：模板或 AI 文案真实发送到指定房间
+
+---
+
+## 架构
+
+```text
+AstrBot Star Plugin
+├── RoomRuntime × N
+│   ├── LiveClient (WebSocket)
+│   ├── Watchdog (live_status polling)
+│   ├── cooldown / stats / recent events
+│   └── per-room overrides
+├── Shared BiliApi (HTTP session, credential)
+├── Shared Sender Queue
+├── Page API (AstrBot plugin view bridge)
+└── rooms.json / credential.json
+```
+
+数据流：
+
+```text
+Bilibili Live WebSocket
+  -> packet framing (16-byte header, protover)
+  -> zlib decompress
+  -> JSON / protobuf decode
+  -> event normalization
+  -> room policy (enabled / cooldown / overrides)
+  -> template or AI generation
+  -> shared send queue
+  -> POST /msg/send
+```
+
+协议层覆盖：
+
+- `INTERACT_WORD`（JSON）与 `INTERACT_WORD_V2`（protobuf wire format）
+- `SEND_GIFT` 与 `SEND_GIFT_V2`
+- `GUARD_BUY`、`WELCOME_GUARD`
+- `LIKE_INFO_V3_CLICK`
+- WBI 签名获取 `getDanmuInfo`
+- 心跳、断线重连、风控与登录态错误分类
+
+---
+
+## 环境要求
+
+- AstrBot `>=4.16,<5`（当前验证版本：4.29.4）
+- Python 3.10+
+- AstrBot 已内置：`aiohttp`、`qrcode`、`Pillow`
+
+无需额外 Python 依赖。
+
+---
+
+## 安装
+
+1. 将本仓库打包为 zip，确保 `metadata.yaml` 位于 zip 根目录。
+2. 打开 AstrBot Dashboard -> 插件 -> 安装插件 -> 从文件安装。
+3. 启用插件。
+4. 进入插件详情页，打开「B站欢迎配置」可视化视图。
+
+> 升级同目录插件时，建议先卸载旧版本，并在卸载对话框中保留配置与数据，再安装新版本。
+
+---
+
+## 快速开始
+
+1. 在 WebUI「账号」页点击「扫码登录」，使用 B 站 App 扫码。
+2. 在「直播间」页填写主播 UID，点击「自动获取房间号」，再点击「添加房间」。
+3. 点击「全部启动」。
+4. 房间卡片显示「已连接」后，在「测试」页发送一条测试欢迎。
+5. 如需 AI 欢迎，先在「AI」页配置模型并生成测试，再开启「用大模型生成欢迎语」。
+
+---
+
+## 配置
+
+配置分为全局默认与房间覆盖两层：
+
+```text
+effective = global_default <- room.overrides
+```
+
+### 全局配置
+
+| 分组 | 说明 |
+|---|---|
+| `enabled` | 插件总开关 |
+| `connection` | 自动启动、调试日志、重连上限、开播检测间隔 |
+| `account.cookie` | 兼容手动 Cookie；推荐扫码登录 |
+| `welcome` | 欢迎开关、模板、冷却、大航海模板、忽略 UID |
+| `thanks` | 关注/分享/礼物/上舰/点赞开关与模板 |
+| `ai` | AI 接入方式、提供商、Base URL、API Key、模型、提示词、字数、超时 |
+| `send` | 发送间隔、最大字数、重试、dry-run、队列上限 |
+| `commands.admin_uids` | 额外指令管理员 |
+
+### 房间配置
+
+`rooms.json` 保存每个房间的：
+
+- `id`：稳定内部标识
+- `room_id`：真实/短房间号
+- `anchor_uid`：主播 UID
+- `enabled`：是否启用
+- `note`：备注
+- `overrides`：`welcome` / `thanks` / `ai` 覆盖项
+
+### 扫码登录
+
+聊天指令：
+
+```text
+/biliwelcome login
+```
+
+WebUI 内也提供扫码入口。登录成功后凭据保存到：
+
+```text
+data/plugin_data/astrbot_plugin_bili_welcome/credential.json
+```
+
+并自动补 `buvid3`、校验 `nav`、重启房间监听。
+
+---
+
+## 指令
+
+| 指令 | 说明 |
+|---|---|
+| `/biliwelcome status` | 所有房间状态与统计 |
+| `/biliwelcome rooms` | 房间列表 |
+| `/biliwelcome start [房间号\|all]` | 启动全部或指定房间 |
+| `/biliwelcome stop [房间号\|all]` | 停止全部或指定房间 |
+| `/biliwelcome restart [房间号\|all]` | 重启全部或指定房间 |
+| `/biliwelcome test [房间号] [昵称]` | 发送测试欢迎 |
+| `/biliwelcome login` | 扫码登录 |
+| `/biliwelcome recent [n]` | 最近事件 |
+| `/biliwelcome help` | 帮助 |
+
+指令默认仅 AstrBot 管理员、WebChat 或 `commands.admin_uids` 可用。
+
+---
+
+## 数据与安全
+
+| 文件 | 说明 |
+|---|---|
+| `rooms.json` | 多房间配置与模板覆盖 |
+| `credential.json` | B 站登录凭据，权限尽量 600 |
+| `qr.png` | 临时登录二维码 |
+
+安全约束：
+
+- Cookie/API Key 不写入运行日志
+- WebUI secret 字段不回显
+- 扫码登录指令仅管理员可用
+- 数据中心 IP 可能触发 B 站风控（`-352`），需更新凭据或更换网络环境
+
+---
+
+## 兼容性与限制
+
+- B 站直播协议可能随平台更新变化；插件兼容 `INTERACT_WORD` 与 `INTERACT_WORD_V2`，未知事件会记录调试日志。
+- 普通账号单条弹幕通常限制 20 字，超长会被 B 站拒绝（`1003212`）；插件默认截断。
+- 未开播/下播的“退出直播间”实现为断开弹幕 WebSocket，而非平台级退出接口。
+- 发送频率受 B 站账号级限制，队列间隔为全局配置。
+
+---
+
+## 开发
+
+运行离线单元测试：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+语法检查：
+
+```bash
+python -m py_compile main.py page_api.py rooms_store.py bili_client.py bili_auth.py bili_proto.py templates.py
+node --check views/dashboard/app.js
+```
+
+仓库结构：
+
+```text
+.
+├── main.py
+├── page_api.py
+├── rooms_store.py
+├── bili_client.py
+├── bili_auth.py
+├── bili_proto.py
+├── templates.py
+├── _conf_schema.json
+├── metadata.yaml
+├── views/dashboard/
+├── .astrbot-plugin/i18n/
+├── tests/
+├── CHANGELOG.md
+├── THIRD_PARTY_NOTICES.md
+└── LICENSE
+```
+
+---
+
+## 更新日志
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+MIT License，见 [LICENSE](LICENSE)。
+
+## 致谢
+
+B 站直播 WebSocket 协议实现参考了 MIT 许可的
+[astrbot_plugin_live_stream_companion](https://github.com/menglimi/astrbot_plugin_live_stream_companion)
+中的协议处理思路；具体授权信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+本项目为独立实现，不包含其他 B 站直播机器人项目的源代码。

@@ -1,0 +1,22 @@
+name: astrbot_plugin_bili_welcome
+display_name: B站直播欢迎助手
+author: dsh
+desc: B站直播间自动欢迎/感谢：进房欢迎、关注/分享/礼物/上舰/点赞感谢，支持扫码登录、模板与 AI 文案、断线重连和发送限流。
+short_desc: B站直播进房欢迎与关注/礼物/上舰/点赞感谢，支持扫码登录与 AI 文案。
+version: 1.4.0
+category: 娱乐
+tags:
+  - B站
+  - 直播
+  - 欢迎
+  - 弹幕
+help: |
+  WebUI：插件详情页 →「B站欢迎配置」，可管理多个直播间、UID 反查房间号
+  /biliwelcome status — 所有房间状态
+  /biliwelcome rooms — 房间列表
+  /biliwelcome start|stop|restart [房间号|all]
+  /biliwelcome test [房间号] [昵称]
+  /biliwelcome login — 扫码登录 B 站账号
+  /biliwelcome recent [n] — 最近事件
+  /biliwelcome help — 帮助
+astrbot_version: ">=4.16,<5"
