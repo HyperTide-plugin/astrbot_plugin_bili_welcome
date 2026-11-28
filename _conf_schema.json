@@ -197,6 +197,30 @@
       }
     }
   },
+  "keyword_reply": {
+    "description": "关键词回复",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启关键词回复",
+        "hint": "检测弹幕中的关键词并回复固定模板；指令消息（/、# 开头）会跳过。",
+        "type": "bool",
+        "default": false
+      },
+      "cooldown": {
+        "description": "同一用户冷却（秒）",
+        "hint": "同一用户命中同一规则后的冷却时间，0 表示不限制。",
+        "type": "int",
+        "default": 30
+      },
+      "rules": {
+        "description": "关键词规则",
+        "hint": "一行一条：关键词1,关键词2 => 回复模板。关键词前加 = 表示精确匹配；变量：{uname} {uid} {keyword} {text} {room_id} {time}",
+        "type": "text",
+        "default": ""
+      }
+    }
+  },
   "ai": {
     "description": "AI 欢迎语",
     "type": "object",

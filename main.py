@@ -34,6 +34,7 @@ from .bili_client import (
     LiveEvent,
 )
 from .page_api import BiliWelcomePageApi
+from .keywords import match_keyword_rule, parse_keyword_rules
 from .rooms_store import (
     OVERRIDE_GROUPS,
     deep_merge,
@@ -79,11 +80,13 @@ class RoomRuntime:
             "ai_ok": 0,
             "ai_fail": 0,
             "events": 0,
+            "keywords": 0,
         }
         self.recent: deque[dict[str, Any]] = deque(maxlen=50)
         self.last_welcome: dict[int, float] = {}
         self.last_like: dict[int, float] = {}
         self.last_gift_batch: dict[str, float] = {}
+        self.last_keyword: dict[tuple, float] = {}
         self.last_error = ""
 
     @property
@@ -159,7 +162,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "dsh",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.4.0",
+    "1.5.0",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -510,6 +513,8 @@ class BiliWelcomePlugin(Star):
     async def _on_live_event(self, room: RoomRuntime, event: LiveEvent) -> None:
         if self._closed:
             return
+        if event.kind == "danmaku" and not self._room_cfg(room, "keyword_reply", "enabled", False):
+            return
         room.stats["events"] += 1
         room.recent.appendleft(event.public_dict())
         item = event.public_dict()
@@ -544,6 +549,30 @@ class BiliWelcomePlugin(Star):
 
         now = time.time()
         kind = event.kind
+
+        if kind == "danmaku":
+            if not self._room_cfg(room, "keyword_reply", "enabled", False):
+                return
+            text = str(event.raw_text or "").strip()
+            if not text or text[0] in "/#＃":
+                return
+            rules = parse_keyword_rules(self._cfg("keyword_reply.rules", ""))
+            rule = match_keyword_rule(rules, text)
+            if not rule:
+                return
+            cooldown = max(0, self._cfg_int("keyword_reply.cooldown", 30))
+            key = (str(rule.get("keyword") or ""), bool(rule.get("exact")), event.uid)
+            if not self._cooldown_ok(room.last_keyword, key, cooldown):
+                return
+            context = self._ctx(room, event)
+            context["keyword"] = rule.get("keyword") or ""
+            context["text"] = text
+            reply = self._render(str(rule.get("reply") or ""), context)
+            if not reply.strip():
+                return
+            room.stats["keywords"] += 1
+            self._enqueue(room, reply, f"关键词 {event.uname}")
+            return
 
         if kind == "enter":
             if not self._room_cfg(room, "welcome", "enabled", True):
@@ -620,7 +649,7 @@ class BiliWelcomePlugin(Star):
             room.stats["thanks"] += 1
             self._enqueue(room, self._render(template, self._ctx(room, event)), f"点赞 {event.uname}")
 
-        for table in (room.last_welcome, room.last_like):
+        for table in (room.last_welcome, room.last_like, room.last_keyword):
             if len(table) > 5000:
                 kept = list(table.items())[-2000:]
                 table.clear()

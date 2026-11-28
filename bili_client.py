@@ -124,6 +124,7 @@ class LiveEvent:
             "gift_num": self.gift_num,
             "price": self.price,
             "cmd": self.cmd,
+            "text": self.raw_text,
         }
 
 
@@ -634,6 +635,30 @@ class LiveClient:
 
     def _payload_to_events(self, payload: dict[str, Any], cmd: str) -> list[LiveEvent]:
         data = self._payload_data(payload)
+
+        if cmd == "DANMU_MSG":
+            info = payload.get("info")
+            if not isinstance(info, list):
+                info = data.get("info")
+            if not isinstance(info, list) or len(info) < 3:
+                return []
+            try:
+                content = str(info[1])
+                uid = _safe_int(info[2][0])
+                uname = str(info[2][1])
+            except Exception:  # noqa: BLE001
+                return []
+            if not content or uid <= 0 or not uname:
+                return []
+            return [
+                LiveEvent(
+                    kind="danmaku",
+                    uid=uid,
+                    uname=uname,
+                    raw_text=content,
+                    cmd=cmd,
+                )
+            ]
 
         if cmd == "INTERACT_WORD":
             uid = _safe_int(data.get("uid"))

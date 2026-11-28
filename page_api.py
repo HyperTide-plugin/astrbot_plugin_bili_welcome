@@ -32,6 +32,7 @@ GROUP_LABELS = {
     "account": "B站账号",
     "welcome": "进房欢迎",
     "thanks": "自动感谢",
+    "keyword_reply": "关键词回复",
     "ai": "AI 欢迎",
     "send": "发送控制",
     "commands": "指令权限",
@@ -171,7 +172,7 @@ class BiliWelcomePageApi:
         connected = sum(1 for room in rooms if room["connected"])
         stats = {
             key: sum(int(room["stats"].get(key, 0)) for room in rooms)
-            for key in ("welcomed", "thanks", "sent_ok", "send_fail", "dropped", "ai_ok", "ai_fail", "events")
+            for key in ("welcomed", "thanks", "keywords", "sent_ok", "send_fail", "dropped", "ai_ok", "ai_fail", "events")
         }
         recent = list(getattr(plugin, "_global_recent", []))[:20]
         return {
@@ -210,7 +211,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.4.0"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.5.0"},
             }
         )
 
