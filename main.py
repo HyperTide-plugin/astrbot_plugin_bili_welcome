@@ -35,6 +35,7 @@ from .bili_client import (
 )
 from .page_api import BiliWelcomePageApi
 from .keywords import match_keyword_rule, parse_keyword_rules
+from .gift_ledger import GiftLedger, gift_value_coin
 from .rooms_store import (
     OVERRIDE_GROUPS,
     deep_merge,
@@ -56,7 +57,8 @@ DEFAULT_GUARD_TEMPLATES = {
 }
 DEFAULT_FOLLOW = "感谢 {uname} 的关注~"
 DEFAULT_SHARE = "感谢分享直播间~"
-DEFAULT_GIFT = "感谢 {uname} 送出的 {gift_name} ×{gift_num}！"
+DEFAULT_GIFT = "感谢 {uname} 送出的 {gift_name} ×{gift_num}（¥{value}）！"
+DEFAULT_BLIND_GIFT = "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
 DEFAULT_GUARD_BUY = "感谢 {uname} 开通{guard}！"
 DEFAULT_LIKE = "感谢 {uname} 的点赞~"
 
@@ -87,6 +89,8 @@ class RoomRuntime:
         self.last_like: dict[int, float] = {}
         self.last_gift_batch: dict[str, float] = {}
         self.last_keyword: dict[tuple, float] = {}
+        self.last_danmaku_cmd: dict[tuple, float] = {}
+        self.last_gift_notify: dict[str, float] = {}
         self.last_error = ""
 
     @property
@@ -162,7 +166,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "dsh",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.5.0",
+    "1.7.1",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -172,6 +176,11 @@ class BiliWelcomePlugin(Star):
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._cred_path = self._data_dir / "credential.json"
         self._rooms_path = self._data_dir / "rooms.json"
+        self._ledger = GiftLedger(self._data_dir / "gifts.db")
+        try:
+            self._ledger.init()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[BiliWelcome] 初始化礼物账本失败: %s", exc)
 
         self._credential = self._load_credential()
         self._account_name = ""
@@ -513,8 +522,15 @@ class BiliWelcomePlugin(Star):
     async def _on_live_event(self, room: RoomRuntime, event: LiveEvent) -> None:
         if self._closed:
             return
-        if event.kind == "danmaku" and not self._room_cfg(room, "keyword_reply", "enabled", False):
-            return
+        if event.kind == "danmaku":
+            keyword_on = self._room_cfg(room, "keyword_reply", "enabled", False)
+            command_on = self._cfg_bool("danmaku_commands.enabled", True)
+            if not keyword_on and not command_on:
+                return
+            if not keyword_on:
+                prefix = str(self._cfg("danmaku_commands.prefix", "#") or "#")
+                if not prefix or not str(event.raw_text or "").startswith(prefix):
+                    return
         room.stats["events"] += 1
         room.recent.appendleft(event.public_dict())
         item = event.public_dict()
@@ -522,6 +538,165 @@ class BiliWelcomePlugin(Star):
         item["room_note"] = room.note
         self._global_recent.appendleft(item)
         self._spawn(self._process_event(room, event))
+
+    async def _record_gift(self, room: RoomRuntime, event: LiveEvent) -> None:
+        try:
+            await self._ledger.record(room.real_room_id or room.room_id, event)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[BiliWelcome] 记录礼物账本失败: %s", exc)
+
+    async def gift_overview(
+        self,
+        uid: int | None = None,
+        room_id: int | None = None,
+        days: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        summary = await self._ledger.summary(uid=uid, room_id=room_id, days=days)
+        users = await self._ledger.users(room_id=room_id, days=days, limit=100)
+        records = await self._ledger.records(
+            uid=uid,
+            room_id=room_id,
+            days=days,
+            limit=limit,
+            blind_only=False,
+        )
+        return {"summary": summary, "users": users, "records": records}
+
+    async def gift_find_user(self, text: str) -> tuple[int | None, str]:
+        return await self._ledger.find_user(text)
+
+    @staticmethod
+    def _gift_finance(event: LiveEvent) -> dict[str, Any]:
+        num = max(1, int(event.gift_num or 1))
+        value_coin = gift_value_coin(event)
+        box_cost_coin = int(event.box_price or 0) * num if event.is_blind else 0
+        net_coin = value_coin - box_cost_coin
+        net = net_coin / 1000.0
+        if net > 0:
+            result = "赚"
+            net_text = f"赚¥{abs(net):.2f}"
+        elif net < 0:
+            result = "亏"
+            net_text = f"亏¥{abs(net):.2f}"
+        else:
+            result = "平"
+            net_text = "不赚不亏"
+        return {
+            "value": value_coin / 1000.0,
+            "value_coin": value_coin,
+            "box_cost": box_cost_coin / 1000.0,
+            "box_cost_coin": box_cost_coin,
+            "net": net,
+            "net_coin": net_coin,
+            "net_abs": abs(net),
+            "result": result,
+            "net_text": net_text,
+        }
+
+    def _gift_context(self, event: LiveEvent) -> dict[str, Any]:
+        context = self._gift_finance(event)
+        context.update(
+            {
+                "gift_name": event.gift_name,
+                "gift_num": event.gift_num,
+                "gift_id": event.gift_id,
+                "box_name": event.box_name or "盲盒",
+            }
+        )
+        return context
+
+    async def _maybe_notify_gift(self, room: RoomRuntime, event: LiveEvent, finance: dict[str, Any]) -> None:
+        if not self._cfg_bool("gift_notify.enabled", False):
+            return
+        min_value = self._cfg_float("gift_notify.min_value", 0.0)
+        if finance["value"] < min_value:
+            return
+        batch = event.batch_id or f"{event.uid}-{event.gift_name}-{int(event.ts or time.time())}"
+        if not self._cooldown_ok(room.last_gift_notify, batch, 60):
+            return
+        template_key = "blind_template" if event.is_blind else "template"
+        default = (
+            "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
+            if event.is_blind
+            else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+        )
+        template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
+        context = self._ctx(room, event)
+        context.update(self._gift_context(event))
+        text = self._render(template, context)
+        if text.strip():
+            self._enqueue(room, text, f"礼物播报 {event.uname}")
+
+    def _is_query_admin(self, room: RoomRuntime, event: LiveEvent) -> bool:
+        if int(event.uid) == int(room.anchor_uid or 0):
+            return True
+        admins = self._cfg("commands.admin_uids", []) or []
+        return str(event.uid) in {str(item) for item in admins}
+
+    def _gift_summary_text(self, name: str, summary: dict[str, Any]) -> str:
+        if not summary or not summary.get("records"):
+            return f"{name} 暂无礼物记录"
+        blind_net = summary.get("blind_net") or 0
+        if blind_net > 0:
+            net_text = f"赚¥{blind_net / 1000.0:.1f}"
+        elif blind_net < 0:
+            net_text = f"亏¥{abs(blind_net) / 1000.0:.1f}"
+        else:
+            net_text = "不赚不亏"
+        line = (
+            f"{name} 礼¥{(summary.get('total_value') or 0) / 1000.0:.1f} "
+            f"盒¥{(summary.get('blind_cost') or 0) / 1000.0:.1f} "
+            f"{net_text}"
+        )
+        return clamp_text(line, self._cfg_int("send.max_chars", 20))
+
+    async def _handle_danmaku_command(self, room: RoomRuntime, event: LiveEvent, text: str) -> bool:
+        if not self._cfg_bool("danmaku_commands.enabled", True) or not text:
+            return False
+        prefix = str(self._cfg("danmaku_commands.prefix", "#") or "#")
+        if not prefix or not text.startswith(prefix):
+            return False
+        body = text[len(prefix):].strip()
+        if not body:
+            return False
+        parts = body.split()
+        head = parts[0]
+        if head not in ("礼物", "盲盒", "记录", "查询", "礼物榜", "账单榜"):
+            return False
+        cooldown = max(0, self._cfg_int("danmaku_commands.cooldown", 10))
+        if not self._cooldown_ok(room.last_danmaku_cmd, (event.uid, head), cooldown):
+            return True
+        try:
+            if head in ("礼物榜", "账单榜"):
+                users = await self._ledger.users(limit=3)
+                if not users:
+                    self._enqueue(room, "暂无礼物记录", "礼物榜")
+                    return True
+                parts_text = []
+                for user in users:
+                    net = user.get("blind_net") or 0
+                    tag = f"赚¥{net / 1000.0:.1f}" if net > 0 else f"亏¥{abs(net) / 1000.0:.1f}" if net < 0 else "平"
+                    parts_text.append(f"{user.get('uname')}{tag}")
+                self._enqueue(room, clamp_text("榜:" + " ".join(parts_text), self._cfg_int("send.max_chars", 20)), "礼物榜")
+                return True
+
+            target_uid = event.uid
+            target_name = event.uname
+            if len(parts) > 1:
+                if not self._is_query_admin(room, event):
+                    self._enqueue(room, "只能查询自己的礼物记录", "礼物查询")
+                    return True
+                target_uid, resolved = await self.gift_find_user(parts[1])
+                if target_uid is None:
+                    self._enqueue(room, "没有找到该用户的礼物记录", "礼物查询")
+                    return True
+                target_name = resolved or parts[1]
+            summary = await self._ledger.summary(uid=target_uid)
+            self._enqueue(room, self._gift_summary_text(target_name, summary), f"礼物查询 {target_name}")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[BiliWelcome] 弹幕礼物查询失败: %s", exc)
+        return True
 
     async def _process_event(self, room: RoomRuntime, event: LiveEvent) -> None:
         async with self._event_sem:
@@ -551,9 +726,11 @@ class BiliWelcomePlugin(Star):
         kind = event.kind
 
         if kind == "danmaku":
+            text = str(event.raw_text or "").strip()
+            if await self._handle_danmaku_command(room, event, text):
+                return
             if not self._room_cfg(room, "keyword_reply", "enabled", False):
                 return
-            text = str(event.raw_text or "").strip()
             if not text or text[0] in "/#＃":
                 return
             rules = parse_keyword_rules(self._cfg("keyword_reply.rules", ""))
@@ -609,6 +786,9 @@ class BiliWelcomePlugin(Star):
             self._enqueue(room, self._render(template, self._ctx(room, event)), "分享直播间")
 
         elif kind == "gift":
+            await self._record_gift(room, event)
+            finance = self._gift_finance(event)
+            await self._maybe_notify_gift(room, event, finance)
             if not self._room_cfg(room, "thanks", "gift_enabled", True):
                 return
             if event.price < float(self._room_cfg(room, "thanks", "gift_min_price", 0.0) or 0):
@@ -616,9 +796,17 @@ class BiliWelcomePlugin(Star):
             batch = event.batch_id or f"{event.uid}-{event.gift_name}"
             if not self._cooldown_ok(room.last_gift_batch, batch, 60):
                 return
-            template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
+            if event.is_blind:
+                template = str(
+                    self._room_cfg(room, "thanks", "blind_gift_template", DEFAULT_BLIND_GIFT)
+                    or DEFAULT_BLIND_GIFT
+                )
+            else:
+                template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
+            context = self._ctx(room, event)
+            context.update(self._gift_context(event))
             room.stats["thanks"] += 1
-            self._enqueue(room, self._render(template, self._ctx(room, event)), f"礼物 {event.uname}")
+            self._enqueue(room, self._render(template, context), f"礼物 {event.uname}")
 
         elif kind == "guard_enter":
             if not self._room_cfg(room, "welcome", "guard_enabled", True):
@@ -633,6 +821,7 @@ class BiliWelcomePlugin(Star):
             self._enqueue(room, self._render(template, self._ctx(room, event, guard=GUARD_NAMES.get(guard, "大航海"))), f"大航海 {event.uname}")
 
         elif kind == "guard_buy":
+            await self._record_gift(room, event)
             if not self._room_cfg(room, "thanks", "guard_buy_enabled", True):
                 return
             guard = int(event.guard_level or 0)
@@ -649,15 +838,16 @@ class BiliWelcomePlugin(Star):
             room.stats["thanks"] += 1
             self._enqueue(room, self._render(template, self._ctx(room, event)), f"点赞 {event.uname}")
 
-        for table in (room.last_welcome, room.last_like, room.last_keyword):
+        for table in (room.last_welcome, room.last_like, room.last_keyword, room.last_danmaku_cmd):
             if len(table) > 5000:
                 kept = list(table.items())[-2000:]
                 table.clear()
                 table.update(kept)
-        if len(room.last_gift_batch) > 2000:
-            kept = list(room.last_gift_batch.items())[-1000:]
-            room.last_gift_batch.clear()
-            room.last_gift_batch.update(kept)
+        for table in (room.last_gift_batch, room.last_gift_notify):
+            if len(table) > 2000:
+                kept = list(table.items())[-1000:]
+                table.clear()
+                table.update(kept)
 
     @staticmethod
     def _cooldown_ok(table: dict, key: Any, seconds: float) -> bool:
@@ -927,6 +1117,14 @@ class BiliWelcomePlugin(Star):
                 yield item
             return
 
+        if sub in ("gift", "礼物", "盲盒"):
+            yield event.plain_result(await self._cmd_gift(args))
+            return
+
+        if sub in ("gifts", "账本", "礼物榜"):
+            yield event.plain_result(await self._cmd_gifts())
+            return
+
         if sub in ("recent", "最近"):
             count = 10
             if args and str(args[0]).isdigit():
@@ -961,6 +1159,69 @@ class BiliWelcomePlugin(Star):
         await self._stop_room(room)
         ok, message = await self._start_room(room)
         return ("已重启：" if ok else "重启失败：") + message
+
+    @staticmethod
+    def _yuan(coin: Any) -> str:
+        try:
+            return f"{(float(coin or 0) / 1000.0):.2f}"
+        except (TypeError, ValueError):
+            return "0.00"
+
+    @staticmethod
+    def _net_text(coin: Any) -> str:
+        try:
+            value = float(coin or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value < 0:
+            return f"亏¥{abs(value) / 1000.0:.2f}"
+        if value > 0:
+            return f"赚¥{value / 1000.0:.2f}"
+        return "不赚不亏"
+
+    async def _cmd_gift(self, args: list[str]) -> str:
+        text = " ".join(args).strip()
+        uid: int | None = None
+        name = ""
+        if text:
+            uid, name = await self.gift_find_user(text)
+            if uid is None:
+                return f"没有找到「{text}」的礼物记录。"
+        summary = await self._ledger.summary(uid=uid)
+        records = await self._ledger.records(uid=uid, limit=6)
+        title = f"{name}（UID {uid}）" if uid else "全部用户"
+        lines = [
+            f"礼物账本：{title}",
+            f"礼物总价值：¥{self._yuan(summary.get('total_value'))}",
+            f"盲盒成本：¥{self._yuan(summary.get('blind_cost'))}",
+            f"盲盒净盈亏：{self._net_text(summary.get('blind_net'))}",
+            f"盲盒次数：{summary.get('blind_count') or 0}",
+        ]
+        if records:
+            lines.append("最近记录：")
+            for record in records:
+                ts = time.strftime("%m-%d %H:%M", time.localtime(float(record.get("ts") or 0)))
+                gift = f"盲盒[{record.get('box_name') or record.get('gift_name')}]" if record.get("blind") else str(record.get("gift_name") or "")
+                net = self._yuan(record.get("net_coin"))
+                lines.append(
+                    f"{ts} {record.get('uname')} {gift} ×{record.get('gift_num')} "
+                    f"价值¥{self._yuan(record.get('value_coin'))} 净¥{net}"
+                )
+        return "\n".join(lines)
+
+    async def _cmd_gifts(self) -> str:
+        users = await self._ledger.users(limit=10)
+        if not users:
+            return "暂无礼物记录。"
+        lines = ["用户盲盒盈亏（净盈亏升序）："]
+        for user in users:
+            lines.append(
+                f"{user.get('uname')}（{user.get('uid')}）"
+                f" 盲盒成本¥{self._yuan(user.get('blind_cost'))}"
+                f" 净{self._net_text(user.get('blind_net'))}"
+                f" 次数{user.get('blind_count') or 0}"
+            )
+        return "\n".join(lines)
 
     def _is_admin(self, event: AstrMessageEvent) -> bool:
         try:
@@ -1116,6 +1377,8 @@ class BiliWelcomePlugin(Star):
             "/biliwelcome rooms — 房间列表\n"
             "/biliwelcome start|stop|restart [房间号|all]\n"
             "/biliwelcome test [房间号] [昵称]\n"
+            "/biliwelcome gift [UID/昵称] — 礼物/盲盒账本\n"
+            "/biliwelcome gifts — 用户盲盒盈亏榜\n"
             "/biliwelcome login — 扫码登录 B 站账号\n"
             "/biliwelcome recent [n] — 最近事件\n"
             "/biliwelcome help — 本帮助"
@@ -1161,3 +1424,4 @@ class BiliWelcomePlugin(Star):
                 f"{ts} 房间{item.get('room_id')} {item.get('kind')} {item.get('uname')}({item.get('uid')})"
             )
         return "\n".join(lines)
+

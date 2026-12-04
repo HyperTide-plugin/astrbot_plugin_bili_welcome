@@ -159,9 +159,15 @@
       },
       "gift_template": {
         "description": "礼物感谢模板",
-        "hint": "变量：{uname} {gift_name} {gift_num} {price}",
+        "hint": "变量：{uname} {gift_name} {gift_num} {price} {value} {value_coin}",
         "type": "string",
-        "default": "感谢 {uname} 送出的 {gift_name} ×{gift_num}！"
+        "default": "感谢 {uname} 送出的 {gift_name} ×{gift_num}（¥{value}）！"
+      },
+      "blind_gift_template": {
+        "description": "盲盒感谢模板",
+        "hint": "变量：{uname} {box_name} {gift_name} {gift_num} {value} {box_cost} {net} {net_abs} {net_text} {result}",
+        "type": "string",
+        "default": "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
       },
       "gift_min_price": {
         "description": "礼物最低价格（元）",
@@ -218,6 +224,58 @@
         "hint": "一行一条：关键词1,关键词2 => 回复模板。关键词前加 = 表示精确匹配；变量：{uname} {uid} {keyword} {text} {room_id} {time}",
         "type": "text",
         "default": ""
+      }
+    }
+  },
+  "gift_notify": {
+    "description": "礼物价值弹幕通知",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "实时播报礼物价值",
+        "hint": "收到礼物时向直播间发送一条带金额的弹幕；与“礼物感谢”独立，可同时开启。",
+        "type": "bool",
+        "default": false
+      },
+      "min_value": {
+        "description": "最低播报价值（元）",
+        "hint": "低于该价值的礼物不播报，0 表示全部播报。",
+        "type": "float",
+        "default": 0.0
+      },
+      "template": {
+        "description": "普通礼物播报模板",
+        "hint": "变量：{uname} {gift_name} {gift_num} {value} {value_coin} {room_id}",
+        "type": "text",
+        "default": "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+      },
+      "blind_template": {
+        "description": "盲盒播报模板",
+        "hint": "变量：{uname} {box_name} {gift_name} {gift_num} {value} {box_cost} {net}",
+        "type": "text",
+        "default": "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，价值¥{value}，盈亏¥{net}"
+      }
+    }
+  },
+  "danmaku_commands": {
+    "description": "弹幕查询指令",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "允许弹幕发送查询指令",
+        "hint": "例如 #礼物 查询自己的礼物/盲盒账本；#礼物榜 查询用户盈亏排行。",
+        "type": "bool",
+        "default": true
+      },
+      "prefix": {
+        "description": "指令前缀",
+        "type": "string",
+        "default": "#"
+      },
+      "cooldown": {
+        "description": "同一用户指令冷却（秒）",
+        "type": "int",
+        "default": 10
       }
     }
   },

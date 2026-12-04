@@ -33,6 +33,8 @@ GROUP_LABELS = {
     "welcome": "进房欢迎",
     "thanks": "自动感谢",
     "keyword_reply": "关键词回复",
+    "gift_notify": "礼物价值播报",
+    "danmaku_commands": "弹幕查询指令",
     "ai": "AI 欢迎",
     "send": "发送控制",
     "commands": "指令权限",
@@ -114,6 +116,7 @@ class BiliWelcomePageApi:
             ("/control", self.control, ["POST"], "Start/stop all or one room"),
             ("/test", self.send_test, ["POST"], "Send test welcome"),
             ("/providers", self.get_providers, ["GET"], "List chat providers"),
+            ("/gifts/overview", self.gift_overview, ["GET"], "Gift and blind box ledger"),
             ("/ai/test", self.test_ai, ["POST"], "Test AI welcome generation"),
             ("/rooms", self.get_rooms, ["GET"], "List rooms"),
             ("/rooms/add", self.add_room, ["POST"], "Add room"),
@@ -211,7 +214,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.5.0"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.7.1"},
             }
         )
 
@@ -509,6 +512,32 @@ class BiliWelcomePageApi:
                 "message": f"{'AI ' if use_ai else ''}已发送到 {room.room_id}",
             }
         )
+
+    async def gift_overview(self):
+        uid_raw = str(request.query.get("uid", "") or "").strip()
+        room_raw = str(request.query.get("room_id", "") or "").strip()
+        try:
+            days = int(request.query.get("days", 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+        try:
+            limit = int(request.query.get("limit", 50) or 50)
+        except (TypeError, ValueError):
+            limit = 50
+        room_id = int(room_raw) if room_raw.isdigit() else None
+        uid: int | None = None
+        user_name = ""
+        if uid_raw:
+            if uid_raw.isdigit():
+                uid = int(uid_raw)
+            else:
+                uid, user_name = await self.plugin.gift_find_user(uid_raw)
+                if uid is None:
+                    return error_response("没有找到该用户的礼物记录", status_code=404)
+        data = await self.plugin.gift_overview(uid=uid, room_id=room_id, days=days, limit=limit)
+        data["uid"] = uid
+        data["user_name"] = user_name
+        return json_response(data)
 
     async def get_providers(self):
         providers = []

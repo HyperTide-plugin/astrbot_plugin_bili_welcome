@@ -110,6 +110,16 @@ class LiveEvent:
     gift_num: int = 0
     price: float = 0.0
     batch_id: str = ""
+    gift_id: int = 0
+    total_coin: int = 0
+    unit_price_coin: int = 0
+    discount_price_coin: int = 0
+    combo_total_coin: int = 0
+    blind_tip_price: int = 0
+    is_blind: bool = False
+    box_name: str = ""
+    box_price: int = 0
+    box_action: str = ""
     cmd: str = ""
     raw_text: str = ""
 
@@ -123,6 +133,15 @@ class LiveEvent:
             "gift_name": self.gift_name,
             "gift_num": self.gift_num,
             "price": self.price,
+            "gift_id": self.gift_id,
+            "total_coin": self.total_coin,
+            "unit_price_coin": self.unit_price_coin,
+            "discount_price_coin": self.discount_price_coin,
+            "combo_total_coin": self.combo_total_coin,
+            "blind_tip_price": self.blind_tip_price,
+            "is_blind": self.is_blind,
+            "box_name": self.box_name,
+            "box_price": self.box_price,
             "cmd": self.cmd,
             "text": self.raw_text,
         }
@@ -706,7 +725,11 @@ class LiveClient:
             uname = str(data.get("uname") or "")
             if not uid or not uname:
                 return []
-            price = _safe_int(data.get("price")) / 1000.0
+            price_raw = _safe_int(data.get("price"))
+            num = max(1, _safe_int(data.get("num"), 1))
+            total_coin = _safe_int(data.get("total_coin")) or price_raw * num
+            blind = data.get("blind_gift")
+            blind = blind if isinstance(blind, dict) else {}
             return [
                 LiveEvent(
                     kind="gift",
@@ -714,9 +737,19 @@ class LiveClient:
                     uname=uname,
                     guard_level=_safe_int(data.get("guard_level")),
                     gift_name=str(data.get("giftName") or "礼物"),
-                    gift_num=max(1, _safe_int(data.get("num"), 1)),
-                    price=price,
+                    gift_num=num,
+                    price=price_raw / 1000.0,
                     batch_id=str(data.get("batch_combo_id") or ""),
+                    gift_id=_safe_int(data.get("giftId")),
+                    total_coin=total_coin,
+                    unit_price_coin=price_raw,
+                    discount_price_coin=_safe_int(data.get("discount_price")),
+                    combo_total_coin=_safe_int(data.get("combo_total_coin")),
+                    blind_tip_price=_safe_int(blind.get("gift_tip_price")),
+                    is_blind=bool(blind),
+                    box_name=str(blind.get("original_gift_name") or ""),
+                    box_price=_safe_int(blind.get("original_gift_price")),
+                    box_action=str(blind.get("gift_action") or ""),
                     cmd=cmd,
                 )
             ]
@@ -730,8 +763,13 @@ class LiveClient:
             uname = str(decoded.get("uname") or "")
             if not uid or not uname:
                 return []
+            blind = decoded.get("blind") or {}
+            blind = blind if isinstance(blind, dict) else {}
             events: list[LiveEvent] = []
             for gift in decoded.get("gifts") or []:
+                price_raw = _safe_int(gift.get("price"))
+                num = max(1, _safe_int(gift.get("num"), 1))
+                total_coin = _safe_int(gift.get("total_coin")) or price_raw * num
                 events.append(
                     LiveEvent(
                         kind="gift",
@@ -739,9 +777,19 @@ class LiveClient:
                         uname=uname,
                         guard_level=_safe_int(decoded.get("guard_level")),
                         gift_name=str(gift.get("gift_name") or "礼物"),
-                        gift_num=max(1, _safe_int(gift.get("num"), 1)),
-                        price=_safe_int(gift.get("price")) / 1000.0,
+                        gift_num=num,
+                        price=price_raw / 1000.0,
                         batch_id=str(gift.get("batch_combo_id") or ""),
+                        gift_id=_safe_int(gift.get("gift_id")),
+                        total_coin=total_coin,
+                        unit_price_coin=price_raw,
+                        discount_price_coin=_safe_int(gift.get("discount_price")),
+                        combo_total_coin=_safe_int(gift.get("combo_total_coin")),
+                        blind_tip_price=_safe_int(blind.get("gift_tip_price")),
+                        is_blind=bool(blind),
+                        box_name=str(blind.get("original_gift_name") or ""),
+                        box_price=_safe_int(blind.get("original_gift_price")),
+                        box_action=str(blind.get("gift_action") or ""),
                         cmd=cmd,
                     )
                 )

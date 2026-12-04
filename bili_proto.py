@@ -173,13 +173,28 @@ def decode_send_gift_v2(pb: bytes) -> dict[str, Any]:
         gfields = _fields(item)
         gifts.append(
             {
+                "gift_id": _varint(gfields, 1),
                 "gift_name": _string(gfields, 2) or "礼物",
                 "num": max(1, _varint(gfields, 3, 1)),
                 "price": _varint(gfields, 5),
+                "discount_price": _varint(gfields, 6),
                 "total_coin": _varint(gfields, 7),
                 "coin_type": _string(gfields, 8),
                 "batch_combo_id": _string(gfields, 12),
+                "combo_total_coin": _varint(gfields, 14),
                 "action": _string(gfields, 18),
             }
         )
-    return {**sender, "gifts": gifts}
+
+    blind: dict[str, Any] = {}
+    blind_messages = _messages(fields, 9)
+    if blind_messages:
+        bfields = _fields(blind_messages[0])
+        blind = {
+            "original_gift_id": _varint(bfields, 2),
+            "original_gift_name": _string(bfields, 3),
+            "gift_action": _string(bfields, 5),
+            "original_gift_price": _varint(bfields, 6),
+            "gift_tip_price": _varint(bfields, 7),
+        }
+    return {**sender, "gifts": gifts, "blind": blind}

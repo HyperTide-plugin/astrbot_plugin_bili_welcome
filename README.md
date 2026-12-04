@@ -34,6 +34,7 @@ AstrBot 多直播间运营插件，面向 B 站直播间提供进房欢迎、互
 - 同批次礼物去重
 - 自身账号事件过滤
 - 关键词命中后回复固定模板
+- 礼物计费与盲盒个人盈亏统计
 
 ### 文案与模板
 
@@ -62,6 +63,44 @@ WebUI「关键词」页开启后，插件会监听弹幕内容并匹配规则，
 - 支持变量：`{uname}`、`{uid}`、`{keyword}`、`{text}`、`{room_id}`、`{time}`
 
 关键词规则为全局配置，对所有直播间生效。
+
+## 礼物计费与盲盒账本
+
+插件会将 `SEND_GIFT` / `SEND_GIFT_V2` 礼物事件写入 SQLite 账本，记录：
+
+- 房间、用户 UID/昵称、时间
+- 礼物 ID/名称/数量、单价、总价值
+- 是否盲盒、盲盒名称、盲盒单价、盲盒成本
+- 净盈亏（盲盒：礼物价值 − 盲盒成本；普通礼物净盈亏等于礼物价值）
+
+金额统一使用 B 站金瓜子，展示时按 `1000 金瓜子 = 1 元` 换算。同一 `batch_combo_id` 的连击/批次会更新原记录，避免重复计费。
+
+盲盒的真实价值取 `BlindGift.gift_tip_price`（爆出礼物价格），不会把 `original_gift_price`（盲盒成本）误当成礼物价值；旧协议包缺少该字段时按 `price`、`discount_price`、`total_coin` 依次回退。
+
+查询方式：
+
+- WebUI「礼物」页：按 UID/昵称、房间号、时间范围查询；展示礼物总价值、盲盒成本、盲盒净盈亏、盲盒次数、用户排行和最近记录
+- `/biliwelcome gift [UID/昵称]`：个人礼物/盲盒账本与最近记录
+- `/biliwelcome gifts`：用户盲盒盈亏排行
+
+账本文件：`data/plugin_data/astrbot_plugin_bili_welcome/gifts.db`。
+
+### 弹幕查询
+
+在直播间发送以下弹幕（前缀可在 `danmaku_commands.prefix` 修改）：
+
+- `#礼物` / `#盲盒` / `#记录`：查询自己的礼物价值、盲盒成本、盲盒净盈亏（赚/亏金额）
+- `#礼物 UID/昵称`：主播或管理员查询指定用户
+- `#礼物榜`：最近记录中的用户盲盒盈亏排行
+
+同一用户查询有冷却，默认 10 秒，避免刷屏。
+
+### 实时礼物价值播报
+
+- 默认礼物感谢模板包含 `{value}`，会显示本次礼物总价值
+- 盲盒感谢模板默认包含 `{net_text}`，会显示“赚¥x / 亏¥x / 不赚不亏”
+- 如需独立的“只播报价值、不感谢”消息，开启 `gift_notify.enabled`，并配置普通/盲盒模板
+- 支持变量：`{uname}`、`{gift_name}`、`{gift_num}`、`{value}`、`{value_coin}`、`{box_name}`、`{box_cost}`、`{net}`、`{net_abs}`、`{net_text}`、`{result}`
 
 ## AI 欢迎语
 
@@ -192,6 +231,8 @@ effective = global_default <- room.overrides
 | `welcome` | 欢迎开关、模板、冷却、大航海模板、忽略 UID |
 | `thanks` | 关注/分享/礼物/上舰/点赞开关与模板 |
 | `keyword_reply` | 关键词回复开关、冷却、规则文本 |
+| `gift_notify` | 礼物价值独立播报开关、阈值、普通/盲盒模板 |
+| `danmaku_commands` | 弹幕查询开关、前缀、冷却 |
 | `ai` | AI 接入方式、提供商、Base URL、API Key、模型、提示词、字数、超时 |
 | `send` | 发送间隔、最大字数、重试、dry-run、队列上限 |
 | `commands.admin_uids` | 额外指令管理员 |
@@ -235,6 +276,8 @@ data/plugin_data/astrbot_plugin_bili_welcome/credential.json
 | `/biliwelcome stop [房间号\|all]` | 停止全部或指定房间 |
 | `/biliwelcome restart [房间号\|all]` | 重启全部或指定房间 |
 | `/biliwelcome test [房间号] [昵称]` | 发送测试欢迎 |
+| `/biliwelcome gift [UID/昵称]` | 礼物/盲盒账本 |
+| `/biliwelcome gifts` | 用户盲盒盈亏排行 |
 | `/biliwelcome login` | 扫码登录 |
 | `/biliwelcome recent [n]` | 最近事件 |
 | `/biliwelcome help` | 帮助 |
@@ -249,6 +292,7 @@ data/plugin_data/astrbot_plugin_bili_welcome/credential.json
 |---|---|
 | `rooms.json` | 多房间配置与模板覆盖 |
 | `credential.json` | B 站登录凭据，权限尽量 600 |
+| `gifts.db` | 礼物计费与盲盒盈亏 SQLite 账本 |
 | `qr.png` | 临时登录二维码 |
 
 安全约束：
@@ -280,7 +324,7 @@ python -m unittest discover -s tests -v
 语法检查：
 
 ```bash
-python -m py_compile main.py page_api.py rooms_store.py bili_client.py bili_auth.py bili_proto.py templates.py
+python -m py_compile main.py page_api.py rooms_store.py keywords.py gift_ledger.py bili_client.py bili_auth.py bili_proto.py templates.py
 node --check views/dashboard/app.js
 ```
 
@@ -291,6 +335,8 @@ node --check views/dashboard/app.js
 ├── main.py
 ├── page_api.py
 ├── rooms_store.py
+├── keywords.py
+├── gift_ledger.py
 ├── bili_client.py
 ├── bili_auth.py
 ├── bili_proto.py

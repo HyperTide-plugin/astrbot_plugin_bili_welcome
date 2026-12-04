@@ -6,6 +6,46 @@
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-04
+
+### Fixed
+
+- 盲盒礼物价值改为优先使用 `BlindGift.gift_tip_price`（爆出礼物价格），不再把 `original_gift_price`（盲盒成本）或可能为 0 的 `total_coin` 当作真实价值。
+- 兼容 `SEND_GIFT` JSON 与 `SEND_GIFT_V2` protobuf 的 `gift_tip_price` 字段。
+- 礼物价值回退顺序：`gift_tip_price` → `price` → `discount_price` → `total_coin` / `combo_total_coin`。
+- 账本 `unit_price` 字段在盲盒场景下记录爆出礼物单价，便于核对真实价值。
+
+## [1.7.0] - 2026-12-03
+
+### Added
+
+- 弹幕查询指令：`#礼物`、`#盲盒`、`#记录`、`#礼物榜`，支持前缀与冷却配置。
+- 主播/管理员可通过 `#礼物 UID/昵称` 查询指定用户。
+- 礼物价值实时播报：`gift_notify` 独立开关、最低价值阈值、普通/盲盒模板。
+- 盲盒感谢/播报模板新增 `{value}`、`{box_cost}`、`{net}`、`{net_abs}`、`{net_text}`、`{result}` 变量，直接显示“赚/亏”金额。
+- 默认普通礼物感谢模板带 `{value}`，默认盲盒感谢模板带 `{net_text}`。
+- WebUI「礼物」页新增播报模板配置；「关键词」页新增弹幕查询指令配置。
+
+### Changed
+
+- 弹幕命令与关键词回复共用同一 `DANMU_MSG` 事件流；未开启关键词时仅处理命令前缀消息。
+
+## [1.6.0] - 2026-12-03
+
+### Added
+
+- 礼物计费与盲盒账本（SQLite）。
+- 记录房间、用户、礼物、数量、总价值、盲盒名称/单价/成本、净盈亏。
+- 盲盒 `BlindGift` protobuf 字段解析（`SEND_GIFT_V2`）及 JSON `blind_gift` 兼容。
+- 同一 `batch_combo_id` 批次更新原记录，避免重复计费。
+- WebUI 新增「礼物」页：按用户/房间/时间查询，展示总价值、盲盒成本、净盈亏、用户排行与最近记录。
+- 指令 `/biliwelcome gift [UID/昵称]`、`/biliwelcome gifts`。
+- 新增 `gift_ledger.py` 与账本单元测试。
+
+### Changed
+
+- 礼物/上舰事件在感谢开关关闭时仍会写入账本。
+
 ## [1.5.0] - 2026-11-28
 
 ### Added
