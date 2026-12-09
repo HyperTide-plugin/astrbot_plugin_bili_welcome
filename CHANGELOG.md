@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-09
+
+### Fixed
+
+- 修复同一礼物批次同时触发“普通感谢”和“价值播报”导致的重复弹幕。
+- 礼物消息统一为单一路径：`gift_notify` 开启时替代普通礼物感谢，只发送一条价值播报；关闭时只发送礼物感谢。
+- 两条路径统一使用 `last_gift_batch` 去重，移除独立的 `last_gift_notify`。
+- 旧礼物/盲盒模板不含价值占位符时自动追加：普通礼物 `（¥{value}）`，盲盒 `（{net_text}）`。
+- 新增强制价值模板逻辑，覆盖 `{value}`、`{value_coin}`、`{net}`、`{net_abs}`、`{net_text}`、`{box_cost}`。
+
+### Changed
+
+- `gift_notify` 开启后不再与普通礼物感谢同时发送，避免重复。
+- 更新 `gift_notify` 配置说明与 README。
+
 ## [1.7.1] - 2026-12-04
 
 ### Fixed

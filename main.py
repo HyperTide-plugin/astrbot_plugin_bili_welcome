@@ -90,7 +90,6 @@ class RoomRuntime:
         self.last_gift_batch: dict[str, float] = {}
         self.last_keyword: dict[tuple, float] = {}
         self.last_danmaku_cmd: dict[tuple, float] = {}
-        self.last_gift_notify: dict[str, float] = {}
         self.last_error = ""
 
     @property
@@ -166,7 +165,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "dsh",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.7.1",
+    "1.7.2",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -606,27 +605,26 @@ class BiliWelcomePlugin(Star):
         )
         return context
 
-    async def _maybe_notify_gift(self, room: RoomRuntime, event: LiveEvent, finance: dict[str, Any]) -> None:
-        if not self._cfg_bool("gift_notify.enabled", False):
-            return
-        min_value = self._cfg_float("gift_notify.min_value", 0.0)
-        if finance["value"] < min_value:
-            return
-        batch = event.batch_id or f"{event.uid}-{event.gift_name}-{int(event.ts or time.time())}"
-        if not self._cooldown_ok(room.last_gift_notify, batch, 60):
-            return
-        template_key = "blind_template" if event.is_blind else "template"
-        default = (
-            "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
-            if event.is_blind
-            else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+    @staticmethod
+    def _template_has_value(template: str) -> bool:
+        return any(
+            token in template
+            for token in ("{value}", "{value_coin}", "{net}", "{net_abs}", "{net_text}", "{box_cost}")
         )
-        template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
-        context = self._ctx(room, event)
-        context.update(self._gift_context(event))
-        text = self._render(template, context)
-        if text.strip():
-            self._enqueue(room, text, f"礼物播报 {event.uname}")
+
+    @staticmethod
+    def _template_has_net(template: str) -> bool:
+        return any(token in template for token in ("{net}", "{net_abs}", "{net_text}", "{result}"))
+
+    def _ensure_value_template(self, template: str, is_blind: bool) -> str:
+        text = str(template or "").strip()
+        if not text:
+            text = DEFAULT_BLIND_GIFT if is_blind else DEFAULT_GIFT
+        if is_blind and not self._template_has_net(text):
+            return text + "（{net_text}）"
+        if not self._template_has_value(text):
+            return text + "（¥{value}）"
+        return text
 
     def _is_query_admin(self, room: RoomRuntime, event: LiveEvent) -> bool:
         if int(event.uid) == int(room.anchor_uid or 0):
@@ -788,24 +786,38 @@ class BiliWelcomePlugin(Star):
         elif kind == "gift":
             await self._record_gift(room, event)
             finance = self._gift_finance(event)
-            await self._maybe_notify_gift(room, event, finance)
-            if not self._room_cfg(room, "thanks", "gift_enabled", True):
-                return
-            if event.price < float(self._room_cfg(room, "thanks", "gift_min_price", 0.0) or 0):
-                return
+            notify_on = self._cfg_bool("gift_notify.enabled", False)
+            if notify_on:
+                min_value = self._cfg_float("gift_notify.min_value", 0.0)
+                if finance["value"] < min_value:
+                    return
+                template_key = "blind_template" if event.is_blind else "template"
+                default = (
+                    "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
+                    if event.is_blind
+                    else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+                )
+                template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
+            else:
+                if not self._room_cfg(room, "thanks", "gift_enabled", True):
+                    return
+                if event.price < float(self._room_cfg(room, "thanks", "gift_min_price", 0.0) or 0):
+                    return
+                if event.is_blind:
+                    template = str(
+                        self._room_cfg(room, "thanks", "blind_gift_template", DEFAULT_BLIND_GIFT)
+                        or DEFAULT_BLIND_GIFT
+                    )
+                else:
+                    template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
+            template = self._ensure_value_template(template, event.is_blind)
             batch = event.batch_id or f"{event.uid}-{event.gift_name}"
             if not self._cooldown_ok(room.last_gift_batch, batch, 60):
                 return
-            if event.is_blind:
-                template = str(
-                    self._room_cfg(room, "thanks", "blind_gift_template", DEFAULT_BLIND_GIFT)
-                    or DEFAULT_BLIND_GIFT
-                )
-            else:
-                template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
             context = self._ctx(room, event)
             context.update(self._gift_context(event))
-            room.stats["thanks"] += 1
+            if not notify_on:
+                room.stats["thanks"] += 1
             self._enqueue(room, self._render(template, context), f"礼物 {event.uname}")
 
         elif kind == "guard_enter":
@@ -843,11 +855,10 @@ class BiliWelcomePlugin(Star):
                 kept = list(table.items())[-2000:]
                 table.clear()
                 table.update(kept)
-        for table in (room.last_gift_batch, room.last_gift_notify):
-            if len(table) > 2000:
-                kept = list(table.items())[-1000:]
-                table.clear()
-                table.update(kept)
+        if len(room.last_gift_batch) > 2000:
+            kept = list(room.last_gift_batch.items())[-1000:]
+            room.last_gift_batch.clear()
+            room.last_gift_batch.update(kept)
 
     @staticmethod
     def _cooldown_ok(table: dict, key: Any, seconds: float) -> bool:

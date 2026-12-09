@@ -3,7 +3,7 @@ display_name: B站直播欢迎助手
 author: dsh
 desc: B站直播间自动欢迎/感谢：进房欢迎、关注/分享/礼物/上舰/点赞感谢，支持扫码登录、模板与 AI 文案、断线重连和发送限流。
 short_desc: B站直播进房欢迎与关注/礼物/上舰/点赞感谢，支持扫码登录与 AI 文案。
-version: 1.7.1
+version: 1.7.2
 category: 娱乐
 tags:
   - B站

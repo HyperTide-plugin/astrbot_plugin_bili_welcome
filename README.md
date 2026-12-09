@@ -99,7 +99,8 @@ WebUI「关键词」页开启后，插件会监听弹幕内容并匹配规则，
 
 - 默认礼物感谢模板包含 `{value}`，会显示本次礼物总价值
 - 盲盒感谢模板默认包含 `{net_text}`，会显示“赚¥x / 亏¥x / 不赚不亏”
-- 如需独立的“只播报价值、不感谢”消息，开启 `gift_notify.enabled`，并配置普通/盲盒模板
+- 同一礼物批次只发送一条消息；旧模板缺少价值占位符时，会自动追加 `（¥{value}）` 或 `（{net_text}）`
+- 开启 `gift_notify.enabled` 后由它替代普通礼物感谢，避免重复发送；关闭时使用礼物感谢模板
 - 支持变量：`{uname}`、`{gift_name}`、`{gift_num}`、`{value}`、`{value_coin}`、`{box_name}`、`{box_cost}`、`{net}`、`{net_abs}`、`{net_text}`、`{result}`
 
 ## AI 欢迎语
@@ -231,7 +232,7 @@ effective = global_default <- room.overrides
 | `welcome` | 欢迎开关、模板、冷却、大航海模板、忽略 UID |
 | `thanks` | 关注/分享/礼物/上舰/点赞开关与模板 |
 | `keyword_reply` | 关键词回复开关、冷却、规则文本 |
-| `gift_notify` | 礼物价值独立播报开关、阈值、普通/盲盒模板 |
+| `gift_notify` | 礼物价值播报开关、阈值、普通/盲盒模板；开启后替代普通礼物感谢 |
 | `danmaku_commands` | 弹幕查询开关、前缀、冷却 |
 | `ai` | AI 接入方式、提供商、Base URL、API Key、模型、提示词、字数、超时 |
 | `send` | 发送间隔、最大字数、重试、dry-run、队列上限 |
