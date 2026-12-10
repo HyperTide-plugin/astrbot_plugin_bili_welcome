@@ -363,6 +363,17 @@
         "type": "float",
         "default": 1.2
       },
+      "gift_batch_window": {
+        "description": "礼物批量聚合窗口（秒）",
+        "hint": "同一用户/同一礼物在窗口内的连续赠送会累计数量与金额，窗口结束后只发一条统计感谢。",
+        "type": "float",
+        "default": 3.0,
+        "slider": {
+          "min": 1,
+          "max": 10,
+          "step": 0.5
+        }
+      },
       "max_chars": {
         "description": "单条弹幕最大字符数",
         "hint": "B 站普通账号一般 20 字，大航海账号可尝试 30。超长会被 B 站拒绝。",

@@ -159,34 +159,36 @@ class GiftLedger:
         with self._connection() as conn:
             if batch_id:
                 row = conn.execute(
-                    "SELECT id, gift_num FROM gift_records "
+                    "SELECT id, gift_num, value_coin, box_cost, net_coin FROM gift_records "
                     "WHERE batch_id = ? AND uid = ? AND room_id = ? AND gift_name = ? "
                     "ORDER BY id DESC LIMIT 1",
                     (batch_id, int(event.uid), int(room_id), str(event.gift_name or "")),
                 ).fetchone()
                 if row:
-                    if int(row["gift_num"]) >= gift_num:
-                        return None
+                    total_num = int(row["gift_num"]) + gift_num
+                    total_value = int(row["value_coin"]) + value_coin
+                    total_cost = int(row["box_cost"]) + box_cost
+                    total_net = int(row["net_coin"]) + net_coin
                     conn.execute(
                         "UPDATE gift_records SET ts=?, gift_num=?, unit_price=?, value_coin=?, "
                         "blind=?, box_name=?, box_price=?, box_cost=?, net_coin=?, "
                         "action=?, cmd=? WHERE id=?",
                         (
                             ts,
-                            gift_num,
+                            total_num,
                             unit_price,
-                            value_coin,
+                            total_value,
                             1 if event.is_blind else 0,
                             str(event.box_name or ""),
                             int(event.box_price or 0),
-                            box_cost,
-                            net_coin,
+                            total_cost,
+                            total_net,
                             str(event.box_action or ""),
                             str(event.cmd or ""),
                             int(row["id"]),
                         ),
                     )
-                    return {"updated": int(row["id"]), "net_coin": net_coin}
+                    return {"updated": int(row["id"]), "net_coin": total_net}
             cursor = conn.execute(
                 "INSERT INTO gift_records "
                 "(ts, room_id, uid, uname, gift_id, gift_name, gift_num, unit_price, "

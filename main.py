@@ -87,7 +87,7 @@ class RoomRuntime:
         self.recent: deque[dict[str, Any]] = deque(maxlen=50)
         self.last_welcome: dict[int, float] = {}
         self.last_like: dict[int, float] = {}
-        self.last_gift_batch: dict[str, float] = {}
+        self.pending_gifts: dict[str, dict[str, Any]] = {}
         self.last_keyword: dict[tuple, float] = {}
         self.last_danmaku_cmd: dict[tuple, float] = {}
         self.last_error = ""
@@ -165,7 +165,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "dsh",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.7.2",
+    "1.8.0",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -425,8 +425,16 @@ class BiliWelcomePlugin(Star):
             return True, "已进入直播间"
         return True, "已启动监听，等待开播"
 
+    def _cancel_pending_gifts(self, room: RoomRuntime) -> None:
+        for pending in room.pending_gifts.values():
+            task = pending.get("task")
+            if task and not task.done():
+                task.cancel()
+        room.pending_gifts.clear()
+
     async def _stop_room(self, room: RoomRuntime) -> None:
         watch, room.watch_task = room.watch_task, None
+        self._cancel_pending_gifts(room)
         if watch and not watch.done():
             watch.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -604,6 +612,122 @@ class BiliWelcomePlugin(Star):
             }
         )
         return context
+
+    @staticmethod
+    def _gift_batch_key(event: LiveEvent) -> str:
+        return event.batch_id or f"{event.uid}-{event.gift_name}"
+
+    def _queue_gift_batch(self, room: RoomRuntime, event: LiveEvent) -> None:
+        key = self._gift_batch_key(event)
+        num = max(1, int(event.gift_num or 1))
+        value_coin = gift_value_coin(event)
+        box_cost_coin = int(event.box_price or 0) * num if event.is_blind else 0
+        pending = room.pending_gifts.get(key)
+        if pending is None:
+            pending = {
+                "event": event,
+                "gift_num": 0,
+                "value_coin": 0,
+                "box_cost_coin": 0,
+                "gen": 0,
+                "task": None,
+            }
+            room.pending_gifts[key] = pending
+        pending["gift_num"] += num
+        pending["value_coin"] += value_coin
+        pending["box_cost_coin"] += box_cost_coin
+        pending["event"] = event
+        pending["gen"] += 1
+        generation = pending["gen"]
+        old_task = pending.get("task")
+        if old_task and not old_task.done():
+            old_task.cancel()
+        pending["task"] = self._spawn(self._flush_gift_batch(room, key, generation))
+
+    def _gift_batch_context(
+        self,
+        event: LiveEvent,
+        num: int,
+        value_coin: int,
+        box_cost_coin: int,
+    ) -> dict[str, Any]:
+        net_coin = value_coin - box_cost_coin
+        net = net_coin / 1000.0
+        if net > 0:
+            result = "赚"
+            net_text = f"赚¥{abs(net):.2f}"
+        elif net < 0:
+            result = "亏"
+            net_text = f"亏¥{abs(net):.2f}"
+        else:
+            result = "平"
+            net_text = "不赚不亏"
+        return {
+            "gift_name": event.gift_name,
+            "gift_num": num,
+            "gift_id": event.gift_id,
+            "box_name": event.box_name or "盲盒",
+            "value": value_coin / 1000.0,
+            "value_coin": value_coin,
+            "box_cost": box_cost_coin / 1000.0,
+            "box_cost_coin": box_cost_coin,
+            "net": net,
+            "net_coin": net_coin,
+            "net_abs": abs(net),
+            "result": result,
+            "net_text": net_text,
+        }
+
+    def _select_gift_template(self, room: RoomRuntime, event: LiveEvent, value: float) -> str:
+        notify_on = self._cfg_bool("gift_notify.enabled", False)
+        if notify_on:
+            if value < self._cfg_float("gift_notify.min_value", 0.0):
+                return ""
+            template_key = "blind_template" if event.is_blind else "template"
+            default = (
+                "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
+                if event.is_blind
+                else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+            )
+            template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
+        else:
+            if not self._room_cfg(room, "thanks", "gift_enabled", True):
+                return ""
+            if event.price < float(self._room_cfg(room, "thanks", "gift_min_price", 0.0) or 0):
+                return ""
+            if event.is_blind:
+                template = str(
+                    self._room_cfg(room, "thanks", "blind_gift_template", DEFAULT_BLIND_GIFT)
+                    or DEFAULT_BLIND_GIFT
+                )
+            else:
+                template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
+        return self._ensure_value_template(template, event.is_blind)
+
+    async def _flush_gift_batch(self, room: RoomRuntime, key: str, generation: int) -> None:
+        window = max(1.0, min(30.0, self._cfg_float("send.gift_batch_window", 3.0)))
+        try:
+            await asyncio.sleep(window)
+        except asyncio.CancelledError:
+            raise
+        pending = room.pending_gifts.get(key)
+        if not pending or pending.get("gen") != generation:
+            return
+        room.pending_gifts.pop(key, None)
+        if self._closed or not room.enabled or room.watch_task is None:
+            return
+        event: LiveEvent = pending["event"]
+        num = int(pending["gift_num"])
+        value_coin = int(pending["value_coin"])
+        box_cost_coin = int(pending["box_cost_coin"])
+        template = self._select_gift_template(room, event, value_coin / 1000.0)
+        if not template:
+            return
+        context = self._ctx(room, event)
+        context.update(self._gift_batch_context(event, num, value_coin, box_cost_coin))
+        if not self._cfg_bool("gift_notify.enabled", False):
+            room.stats["thanks"] += 1
+        self._enqueue(room, self._render(template, context), f"礼物 {event.uname} ×{num}")
 
     @staticmethod
     def _template_has_value(template: str) -> bool:
@@ -785,40 +909,7 @@ class BiliWelcomePlugin(Star):
 
         elif kind == "gift":
             await self._record_gift(room, event)
-            finance = self._gift_finance(event)
-            notify_on = self._cfg_bool("gift_notify.enabled", False)
-            if notify_on:
-                min_value = self._cfg_float("gift_notify.min_value", 0.0)
-                if finance["value"] < min_value:
-                    return
-                template_key = "blind_template" if event.is_blind else "template"
-                default = (
-                    "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
-                    if event.is_blind
-                    else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
-                )
-                template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
-            else:
-                if not self._room_cfg(room, "thanks", "gift_enabled", True):
-                    return
-                if event.price < float(self._room_cfg(room, "thanks", "gift_min_price", 0.0) or 0):
-                    return
-                if event.is_blind:
-                    template = str(
-                        self._room_cfg(room, "thanks", "blind_gift_template", DEFAULT_BLIND_GIFT)
-                        or DEFAULT_BLIND_GIFT
-                    )
-                else:
-                    template = str(self._room_cfg(room, "thanks", "gift_template", DEFAULT_GIFT))
-            template = self._ensure_value_template(template, event.is_blind)
-            batch = event.batch_id or f"{event.uid}-{event.gift_name}"
-            if not self._cooldown_ok(room.last_gift_batch, batch, 60):
-                return
-            context = self._ctx(room, event)
-            context.update(self._gift_context(event))
-            if not notify_on:
-                room.stats["thanks"] += 1
-            self._enqueue(room, self._render(template, context), f"礼物 {event.uname}")
+            self._queue_gift_batch(room, event)
 
         elif kind == "guard_enter":
             if not self._room_cfg(room, "welcome", "guard_enabled", True):
@@ -855,10 +946,6 @@ class BiliWelcomePlugin(Star):
                 kept = list(table.items())[-2000:]
                 table.clear()
                 table.update(kept)
-        if len(room.last_gift_batch) > 2000:
-            kept = list(room.last_gift_batch.items())[-1000:]
-            room.last_gift_batch.clear()
-            room.last_gift_batch.update(kept)
 
     @staticmethod
     def _cooldown_ok(table: dict, key: Any, seconds: float) -> bool:
