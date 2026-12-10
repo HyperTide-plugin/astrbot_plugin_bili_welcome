@@ -1,4 +1,4 @@
-"""B 站直播弹幕客户端：HTTP API、WBI 签名、WebSocket、扫码登录、发送弹幕。
+﻿"""B 站直播弹幕客户端：HTTP API、WBI 签名、WebSocket、扫码登录、发送弹幕。
 
 协议实现参考了 MIT 许可的 astrbot_plugin_live_stream_companion（见
 THIRD_PARTY_NOTICES.md），并按本插件需要做了精简与发送/扫码扩展。
@@ -738,7 +738,7 @@ class LiveClient:
                     guard_level=_safe_int(data.get("guard_level")),
                     gift_name=str(data.get("giftName") or "礼物"),
                     gift_num=num,
-                    price=price_raw / 1000.0,
+                    price=price_raw / 10.0,
                     batch_id=str(data.get("batch_combo_id") or ""),
                     gift_id=_safe_int(data.get("giftId")),
                     total_coin=total_coin,
@@ -778,7 +778,7 @@ class LiveClient:
                         guard_level=_safe_int(decoded.get("guard_level")),
                         gift_name=str(gift.get("gift_name") or "礼物"),
                         gift_num=num,
-                        price=price_raw / 1000.0,
+                        price=price_raw / 10.0,
                         batch_id=str(gift.get("batch_combo_id") or ""),
                         gift_id=_safe_int(gift.get("gift_id")),
                         total_coin=total_coin,
@@ -808,7 +808,7 @@ class LiveClient:
                     guard_level=_safe_int(data.get("guard_level")),
                     gift_name=str(data.get("gift_name") or "大航海"),
                     gift_num=max(1, _safe_int(data.get("num"), 1)),
-                    price=_safe_int(data.get("price")) / 1000.0,
+                    price=_safe_int(data.get("price")) / 10.0,
                     cmd=cmd,
                 )
             ]
@@ -850,3 +850,4 @@ class LiveClient:
                     return inner
                 return candidate
         return {}
+
