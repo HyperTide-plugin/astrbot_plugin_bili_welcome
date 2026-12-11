@@ -738,7 +738,7 @@ class LiveClient:
                     guard_level=_safe_int(data.get("guard_level")),
                     gift_name=str(data.get("giftName") or "礼物"),
                     gift_num=num,
-                    price=price_raw / 10.0,
+                    price=price_raw / 1000.0,
                     batch_id=str(data.get("batch_combo_id") or ""),
                     gift_id=_safe_int(data.get("giftId")),
                     total_coin=total_coin,
@@ -778,7 +778,7 @@ class LiveClient:
                         guard_level=_safe_int(decoded.get("guard_level")),
                         gift_name=str(gift.get("gift_name") or "礼物"),
                         gift_num=num,
-                        price=price_raw / 10.0,
+                        price=price_raw / 1000.0,
                         batch_id=str(gift.get("batch_combo_id") or ""),
                         gift_id=_safe_int(gift.get("gift_id")),
                         total_coin=total_coin,
@@ -808,7 +808,7 @@ class LiveClient:
                     guard_level=_safe_int(data.get("guard_level")),
                     gift_name=str(data.get("gift_name") or "大航海"),
                     gift_num=max(1, _safe_int(data.get("num"), 1)),
-                    price=_safe_int(data.get("price")) / 10.0,
+                    price=_safe_int(data.get("price")) / 1000.0,
                     cmd=cmd,
                 )
             ]
@@ -850,4 +850,5 @@ class LiveClient:
                     return inner
                 return candidate
         return {}
+
 

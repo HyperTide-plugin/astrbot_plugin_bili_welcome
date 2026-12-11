@@ -165,7 +165,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "dsh",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.8.1",
+    "1.8.2",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -579,7 +579,7 @@ class BiliWelcomePlugin(Star):
         value_coin = gift_value_coin(event)
         box_cost_coin = int(event.box_price or 0) * num if event.is_blind else 0
         net_coin = value_coin - box_cost_coin
-        net = net_coin / 10.0
+        net = net_coin / 1000.0
         if net > 0:
             result = "赚"
             net_text = f"赚¥{abs(net):.2f}"
@@ -590,9 +590,9 @@ class BiliWelcomePlugin(Star):
             result = "平"
             net_text = "不赚不亏"
         return {
-            "value": value_coin / 10.0,
+            "value": value_coin / 1000.0,
             "value_coin": value_coin,
-            "box_cost": box_cost_coin / 10.0,
+            "box_cost": box_cost_coin / 1000.0,
             "box_cost_coin": box_cost_coin,
             "net": net,
             "net_coin": net_coin,
@@ -652,7 +652,7 @@ class BiliWelcomePlugin(Star):
         box_cost_coin: int,
     ) -> dict[str, Any]:
         net_coin = value_coin - box_cost_coin
-        net = net_coin / 10.0
+        net = net_coin / 1000.0
         if net > 0:
             result = "赚"
             net_text = f"赚¥{abs(net):.2f}"
@@ -667,9 +667,9 @@ class BiliWelcomePlugin(Star):
             "gift_num": num,
             "gift_id": event.gift_id,
             "box_name": event.box_name or "盲盒",
-            "value": value_coin / 10.0,
+            "value": value_coin / 1000.0,
             "value_coin": value_coin,
-            "box_cost": box_cost_coin / 10.0,
+            "box_cost": box_cost_coin / 1000.0,
             "box_cost_coin": box_cost_coin,
             "net": net,
             "net_coin": net_coin,
@@ -720,7 +720,7 @@ class BiliWelcomePlugin(Star):
         num = int(pending["gift_num"])
         value_coin = int(pending["value_coin"])
         box_cost_coin = int(pending["box_cost_coin"])
-        template = self._select_gift_template(room, event, value_coin / 10.0)
+        template = self._select_gift_template(room, event, value_coin / 1000.0)
         if not template:
             return
         context = self._ctx(room, event)
@@ -761,14 +761,14 @@ class BiliWelcomePlugin(Star):
             return f"{name} 暂无礼物记录"
         blind_net = summary.get("blind_net") or 0
         if blind_net > 0:
-            net_text = f"赚¥{blind_net / 10.0:.1f}"
+            net_text = f"赚¥{blind_net / 1000.0:.1f}"
         elif blind_net < 0:
-            net_text = f"亏¥{abs(blind_net) / 10.0:.1f}"
+            net_text = f"亏¥{abs(blind_net) / 1000.0:.1f}"
         else:
             net_text = "不赚不亏"
         line = (
-            f"{name} 礼¥{(summary.get('total_value') or 0) / 10.0:.1f} "
-            f"盒¥{(summary.get('blind_cost') or 0) / 10.0:.1f} "
+            f"{name} 礼¥{(summary.get('total_value') or 0) / 1000.0:.1f} "
+            f"盒¥{(summary.get('blind_cost') or 0) / 1000.0:.1f} "
             f"{net_text}"
         )
         return clamp_text(line, self._cfg_int("send.max_chars", 20))
@@ -798,7 +798,7 @@ class BiliWelcomePlugin(Star):
                 parts_text = []
                 for user in users:
                     net = user.get("blind_net") or 0
-                    tag = f"赚¥{net / 10.0:.1f}" if net > 0 else f"亏¥{abs(net) / 10.0:.1f}" if net < 0 else "平"
+                    tag = f"赚¥{net / 1000.0:.1f}" if net > 0 else f"亏¥{abs(net) / 1000.0:.1f}" if net < 0 else "平"
                     parts_text.append(f"{user.get('uname')}{tag}")
                 self._enqueue(room, clamp_text("榜:" + " ".join(parts_text), self._cfg_int("send.max_chars", 20)), "礼物榜")
                 return True
@@ -1261,7 +1261,7 @@ class BiliWelcomePlugin(Star):
     @staticmethod
     def _yuan(coin: Any) -> str:
         try:
-            return f"{(float(coin or 0) / 10.0):.2f}"
+            return f"{(float(coin or 0) / 1000.0):.2f}"
         except (TypeError, ValueError):
             return "0.00"
 
@@ -1272,9 +1272,9 @@ class BiliWelcomePlugin(Star):
         except (TypeError, ValueError):
             value = 0.0
         if value < 0:
-            return f"亏¥{abs(value) / 10.0:.2f}"
+            return f"亏¥{abs(value) / 1000.0:.2f}"
         if value > 0:
-            return f"赚¥{value / 10.0:.2f}"
+            return f"赚¥{value / 1000.0:.2f}"
         return "不赚不亏"
 
     async def _cmd_gift(self, args: list[str]) -> str:
@@ -1522,5 +1522,6 @@ class BiliWelcomePlugin(Star):
                 f"{ts} 房间{item.get('room_id')} {item.get('kind')} {item.get('uname')}({item.get('uid')})"
             )
         return "\n".join(lines)
+
 
 

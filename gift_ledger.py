@@ -1,7 +1,7 @@
 """礼物计费与盲盒盈亏账本（SQLite）。
 
 记录每次礼物/盲盒事件，支持按用户、房间、时间范围聚合与查询。
-金额单位统一为 B 站电池；10 电池 = 1 元。
+金额原始值统一为 B 站协议金瓜子；1000 金瓜子 = 1 元。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ __all__ = ["GiftLedger", "gift_value_coin"]
 
 
 def gift_value_coin(event: Any) -> int:
-    """计算礼物的真实价值（电池）。
+    """计算礼物的真实价值（金瓜子）。
 
     盲盒的 ``total_coin`` 在部分协议包里是盒子成本，不能直接当作爆出礼物价值。
     优先使用爆出礼物的单价字段（price / discount_price），再回退到总价字段。
@@ -131,7 +131,7 @@ class GiftLedger:
         gift_num = max(1, int(event.gift_num or 1))
         unit_price = int(getattr(event, "blind_tip_price", 0) or 0) or int(
             getattr(event, "unit_price_coin", 0) or 0
-        ) or int(round(float(event.price or 0) * 10))
+        ) or int(round(float(event.price or 0) * 1000))
         value_coin = gift_value_coin(event)
         box_cost = int(event.box_price or 0) * gift_num if event.is_blind else 0
         net_coin = value_coin - box_cost if event.is_blind else value_coin
@@ -290,3 +290,4 @@ class GiftLedger:
             clauses.append("ts >= ?")
             params.append(time.time() - int(days) * 86400)
         return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
+
