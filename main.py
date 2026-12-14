@@ -163,7 +163,7 @@ class RoomRuntime:
 
 @register(
     PLUGIN_NAME,
-    "dsh",
+    "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
     "1.8.2",
 )

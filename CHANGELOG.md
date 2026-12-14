@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 插件作者更新为 `HyperTide-Plugin`（元数据、注册信息、LICENSE、README 同步）；版本号保持 1.8.2。
+
 ## [1.8.2] - 2026-12-10
 
 ### Fixed
