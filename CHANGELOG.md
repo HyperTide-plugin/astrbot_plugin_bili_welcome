@@ -6,9 +6,18 @@
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-17
+
+### Added
+
+- WebUI 关键词回复可视化编辑器：规则卡片、添加/删除、关键词、回复模板、包含/精确匹配方式。
+- 新增 `GET /keywords` 与 `POST /keywords/save` 接口，支持规则校验、结构化读写与持久化。
+- 新增 `group_keyword_rules`、`serialize_keyword_rules` 规则转换函数。
+
 ### Changed
 
-- 插件作者更新为 `HyperTide-Plugin`（元数据、注册信息、LICENSE、README 同步）；版本号保持 1.8.2。
+- 插件作者更新为 `HyperTide-Plugin`（元数据、注册信息、LICENSE、README 同步）。
+- 关键词页不再暴露原始多行文本输入框，改由规则卡片编辑；底层仍保持 `keyword_reply.rules` 兼容格式。
 
 ## [1.8.2] - 2026-12-10
 

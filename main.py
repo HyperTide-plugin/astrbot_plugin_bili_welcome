@@ -165,7 +165,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.8.2",
+    "1.8.3",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):

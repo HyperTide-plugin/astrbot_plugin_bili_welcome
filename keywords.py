@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["parse_keyword_rules", "match_keyword_rule"]
+__all__ = [
+    "parse_keyword_rules",
+    "match_keyword_rule",
+    "group_keyword_rules",
+    "serialize_keyword_rules",
+]
 
 
 def parse_keyword_rules(text: Any) -> list[dict[str, Any]]:
@@ -57,3 +62,47 @@ def match_keyword_rule(rules: list[dict[str, Any]], content: str) -> dict[str, A
         elif keyword in text:
             return rule
     return None
+
+
+def group_keyword_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把按关键词展开的规则合并成 UI 规则组。"""
+    grouped: list[dict[str, Any]] = []
+    for rule in rules:
+        reply = str(rule.get("reply") or "")
+        match = "exact" if rule.get("exact") else "contains"
+        keyword = str(rule.get("keyword") or "").strip()
+        if not keyword:
+            continue
+        for item in grouped:
+            if item["reply"] == reply and item["match"] == match:
+                item["keywords"].append(keyword)
+                break
+        else:
+            grouped.append({"keywords": [keyword], "reply": reply, "match": match})
+    return grouped
+
+
+def serialize_keyword_rules(rules: list[dict[str, Any]]) -> str:
+    """把 UI 规则组序列化为 ``keyword => reply`` 多行文本。"""
+    lines: list[str] = []
+    for index, rule in enumerate(rules or [], start=1):
+        reply = " ".join(str(rule.get("reply") or "").splitlines()).strip()
+        if not reply:
+            raise ValueError(f"第 {index} 条规则缺少回复内容")
+        raw_keywords = rule.get("keywords") or []
+        if isinstance(raw_keywords, str):
+            raw_keywords = re.split(r"[,，]", raw_keywords)
+        keywords = []
+        for keyword in raw_keywords:
+            value = str(keyword).strip().lstrip("=").strip()
+            if not value:
+                continue
+            if "=>" in value or "\n" in value or "," in value or "，" in value:
+                raise ValueError(f"第 {index} 条规则的关键词「{value}」包含非法字符")
+            keywords.append(value)
+        if not keywords:
+            raise ValueError(f"第 {index} 条规则缺少关键词")
+        match = "exact" if str(rule.get("match") or "").lower() == "exact" else "contains"
+        prefix = "=" if match == "exact" else ""
+        lines.append(",".join(prefix + keyword for keyword in keywords) + " => " + reply)
+    return "\n".join(lines)

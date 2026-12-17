@@ -16,6 +16,7 @@ from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
 from .bili_client import BiliApi, BiliAuthError, BiliQrLogin, BiliSendError, Credential
+from .keywords import group_keyword_rules, parse_keyword_rules, serialize_keyword_rules
 from .rooms_store import (
     OVERRIDE_GROUPS,
     duplicate_room,
@@ -116,6 +117,8 @@ class BiliWelcomePageApi:
             ("/control", self.control, ["POST"], "Start/stop all or one room"),
             ("/test", self.send_test, ["POST"], "Send test welcome"),
             ("/providers", self.get_providers, ["GET"], "List chat providers"),
+            ("/keywords", self.get_keywords, ["GET"], "List keyword reply rules"),
+            ("/keywords/save", self.save_keywords, ["POST"], "Save keyword reply rules"),
             ("/gifts/overview", self.gift_overview, ["GET"], "Gift and blind box ledger"),
             ("/ai/test", self.test_ai, ["POST"], "Test AI welcome generation"),
             ("/rooms", self.get_rooms, ["GET"], "List rooms"),
@@ -214,7 +217,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.8.2"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.8.3"},
             }
         )
 
@@ -538,6 +541,52 @@ class BiliWelcomePageApi:
         data["uid"] = uid
         data["user_name"] = user_name
         return json_response(data)
+
+    async def get_keywords(self):
+        raw = str(self.plugin._cfg("keyword_reply.rules", "") or "")
+        rules = group_keyword_rules(parse_keyword_rules(raw))
+        return json_response(
+            {
+                "enabled": self.plugin._cfg_bool("keyword_reply.enabled", False),
+                "cooldown": self.plugin._cfg_int("keyword_reply.cooldown", 30),
+                "rules": rules,
+                "raw": raw,
+            }
+        )
+
+    async def save_keywords(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少规则对象", status_code=400)
+        rules = payload.get("rules")
+        if not isinstance(rules, list):
+            return error_response("rules 必须是数组", status_code=400)
+        try:
+            text = serialize_keyword_rules(rules)
+            cooldown = max(0, min(3600, int(payload.get("cooldown", 30) or 0)))
+        except (TypeError, ValueError) as exc:
+            return error_response(f"关键词规则校验失败：{exc}", status_code=400)
+        enabled = bool(payload.get("enabled", False))
+        config = self.plugin.config
+        section = config.get("keyword_reply") if isinstance(config.get("keyword_reply"), dict) else {}
+        section = dict(section)
+        section["enabled"] = enabled
+        section["cooldown"] = cooldown
+        section["rules"] = text
+        config["keyword_reply"] = section
+        try:
+            saved = await self._persist()
+        except Exception as exc:  # noqa: BLE001
+            return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        return json_response(
+            {
+                "saved": bool(saved),
+                "enabled": enabled,
+                "cooldown": cooldown,
+                "rules": group_keyword_rules(parse_keyword_rules(text)),
+                "raw": text,
+            }
+        )
 
     async def get_providers(self):
         providers = []
