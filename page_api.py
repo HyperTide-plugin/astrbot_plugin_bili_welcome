@@ -17,6 +17,7 @@ from astrbot.api.web import error_response, json_response, request
 
 from .bili_client import BiliApi, BiliAuthError, BiliQrLogin, BiliSendError, Credential
 from .keywords import group_keyword_rules, parse_keyword_rules, serialize_keyword_rules
+from .uid_welcome import parse_uid_welcome, serialize_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
     duplicate_room,
@@ -119,6 +120,8 @@ class BiliWelcomePageApi:
             ("/providers", self.get_providers, ["GET"], "List chat providers"),
             ("/keywords", self.get_keywords, ["GET"], "List keyword reply rules"),
             ("/keywords/save", self.save_keywords, ["POST"], "Save keyword reply rules"),
+            ("/uid-welcome", self.get_uid_welcome, ["GET"], "List UID welcome rules"),
+            ("/uid-welcome/save", self.save_uid_welcome, ["POST"], "Save UID welcome rules"),
             ("/gifts/overview", self.gift_overview, ["GET"], "Gift and blind box ledger"),
             ("/ai/test", self.test_ai, ["POST"], "Test AI welcome generation"),
             ("/rooms", self.get_rooms, ["GET"], "List rooms"),
@@ -217,7 +220,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.8.3"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.8.5"},
             }
         )
 
@@ -587,6 +590,40 @@ class BiliWelcomePageApi:
                 "raw": text,
             }
         )
+
+    async def get_uid_welcome(self):
+        raw = str(self.plugin._cfg("welcome.uid_templates", "") or "")
+        return json_response(
+            {
+                "enabled": self.plugin._cfg_bool("welcome.uid_welcome_enabled", True),
+                "rules": parse_uid_welcome(raw),
+                "raw": raw,
+            }
+        )
+
+    async def save_uid_welcome(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少规则对象", status_code=400)
+        rules = payload.get("rules")
+        if not isinstance(rules, list):
+            return error_response("rules 必须是数组", status_code=400)
+        try:
+            text = serialize_uid_welcome(rules)
+        except (TypeError, ValueError) as exc:
+            return error_response(f"UID 欢迎规则校验失败：{exc}", status_code=400)
+        enabled = bool(payload.get("enabled", True))
+        config = self.plugin.config
+        section = config.get("welcome") if isinstance(config.get("welcome"), dict) else {}
+        section = dict(section)
+        section["uid_welcome_enabled"] = enabled
+        section["uid_templates"] = text
+        config["welcome"] = section
+        try:
+            saved = await self._persist()
+        except Exception as exc:  # noqa: BLE001
+            return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        return json_response({"saved": bool(saved), "enabled": enabled, "rules": parse_uid_welcome(text), "raw": text})
 
     async def get_providers(self):
         providers = []

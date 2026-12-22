@@ -77,6 +77,18 @@
         "type": "bool",
         "default": true
       },
+      "uid_welcome_enabled": {
+        "description": "开启 UID 定制欢迎",
+        "hint": "命中 UID 时使用 UID 定制模板，优先于普通/大航海模板。",
+        "type": "bool",
+        "default": true
+      },
+      "uid_templates": {
+        "description": "UID 定制欢迎规则",
+        "hint": "一行一条：UID => 欢迎模板。可在 WebUI「欢迎」页用卡片编辑。",
+        "type": "text",
+        "default": ""
+      },
       "welcome_templates": {
         "description": "普通欢迎模板",
         "hint": "一行一条，随机选一条。变量：{uname} {uid} {room_id} {guard} {up_name} {time}",

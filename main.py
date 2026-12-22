@@ -36,6 +36,7 @@ from .bili_client import (
 from .page_api import BiliWelcomePageApi
 from .keywords import match_keyword_rule, parse_keyword_rules
 from .gift_ledger import GiftLedger, gift_value_coin
+from .uid_welcome import match_uid_welcome, parse_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
     deep_merge,
@@ -165,7 +166,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.8.3",
+    "1.8.5",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -582,10 +583,10 @@ class BiliWelcomePlugin(Star):
         net = net_coin / 1000.0
         if net > 0:
             result = "赚"
-            net_text = f"赚¥{abs(net):.2f}"
+            net_text = f"赚{abs(net):.2f}元"
         elif net < 0:
             result = "亏"
-            net_text = f"亏¥{abs(net):.2f}"
+            net_text = f"亏{abs(net):.2f}元"
         else:
             result = "平"
             net_text = "不赚不亏"
@@ -600,6 +601,12 @@ class BiliWelcomePlugin(Star):
             "result": result,
             "net_text": net_text,
         }
+
+    def _uid_welcome_template(self, room: RoomRuntime, uid: int) -> str:
+        if not self._room_cfg(room, "welcome", "uid_welcome_enabled", True):
+            return ""
+        rules = parse_uid_welcome(self._room_cfg(room, "welcome", "uid_templates", ""))
+        return match_uid_welcome(rules, uid)
 
     def _gift_context(self, event: LiveEvent) -> dict[str, Any]:
         context = self._gift_finance(event)
@@ -655,10 +662,10 @@ class BiliWelcomePlugin(Star):
         net = net_coin / 1000.0
         if net > 0:
             result = "赚"
-            net_text = f"赚¥{abs(net):.2f}"
+            net_text = f"赚{abs(net):.2f}元"
         elif net < 0:
             result = "亏"
-            net_text = f"亏¥{abs(net):.2f}"
+            net_text = f"亏{abs(net):.2f}元"
         else:
             result = "平"
             net_text = "不赚不亏"
@@ -761,9 +768,9 @@ class BiliWelcomePlugin(Star):
             return f"{name} 暂无礼物记录"
         blind_net = summary.get("blind_net") or 0
         if blind_net > 0:
-            net_text = f"赚¥{blind_net / 1000.0:.1f}"
+            net_text = f"赚{blind_net / 1000.0:.1f}元"
         elif blind_net < 0:
-            net_text = f"亏¥{abs(blind_net) / 1000.0:.1f}"
+            net_text = f"亏{abs(blind_net) / 1000.0:.1f}元"
         else:
             net_text = "不赚不亏"
         line = (
@@ -798,7 +805,7 @@ class BiliWelcomePlugin(Star):
                 parts_text = []
                 for user in users:
                     net = user.get("blind_net") or 0
-                    tag = f"赚¥{net / 1000.0:.1f}" if net > 0 else f"亏¥{abs(net) / 1000.0:.1f}" if net < 0 else "平"
+                    tag = f"赚{net / 1000.0:.1f}元" if net > 0 else f"亏{abs(net) / 1000.0:.1f}元" if net < 0 else "平"
                     parts_text.append(f"{user.get('uname')}{tag}")
                 self._enqueue(room, clamp_text("榜:" + " ".join(parts_text), self._cfg_int("send.max_chars", 20)), "礼物榜")
                 return True
@@ -879,7 +886,11 @@ class BiliWelcomePlugin(Star):
             if not self._cooldown_ok(room.last_welcome, event.uid, self._room_cfg(room, "welcome", "welcome_cooldown", 600)):
                 return
             guard = int(event.guard_level or 0)
-            if guard > 0 and self._room_cfg(room, "welcome", "guard_enabled", True):
+            uid_template = self._uid_welcome_template(room, event.uid)
+            if uid_template:
+                context = self._ctx(room, event, guard=GUARD_NAMES.get(guard, "大航海") if guard > 0 else "")
+                text = self._render(uid_template, context)
+            elif guard > 0 and self._room_cfg(room, "welcome", "guard_enabled", True):
                 guard_tpl = self._room_cfg(room, "welcome", "guard_templates", DEFAULT_GUARD_TEMPLATES) or {}
                 key = {3: "captain", 2: "commander", 1: "governor"}.get(guard, "captain")
                 template = str(guard_tpl.get(key) or DEFAULT_GUARD_TEMPLATES.get(key, DEFAULT_WELCOME))
@@ -917,9 +928,13 @@ class BiliWelcomePlugin(Star):
             if not self._cooldown_ok(room.last_welcome, event.uid, self._room_cfg(room, "welcome", "welcome_cooldown", 600)):
                 return
             guard = int(event.guard_level or 0)
-            guard_tpl = self._room_cfg(room, "welcome", "guard_templates", DEFAULT_GUARD_TEMPLATES) or {}
-            key = {3: "captain", 2: "commander", 1: "governor"}.get(guard, "captain")
-            template = str(guard_tpl.get(key) or DEFAULT_GUARD_TEMPLATES.get(key, DEFAULT_WELCOME))
+            uid_template = self._uid_welcome_template(room, event.uid)
+            if uid_template:
+                template = uid_template
+            else:
+                guard_tpl = self._room_cfg(room, "welcome", "guard_templates", DEFAULT_GUARD_TEMPLATES) or {}
+                key = {3: "captain", 2: "commander", 1: "governor"}.get(guard, "captain")
+                template = str(guard_tpl.get(key) or DEFAULT_GUARD_TEMPLATES.get(key, DEFAULT_WELCOME))
             room.stats["welcomed"] += 1
             self._enqueue(room, self._render(template, self._ctx(room, event, guard=GUARD_NAMES.get(guard, "大航海"))), f"大航海 {event.uname}")
 
@@ -1272,9 +1287,9 @@ class BiliWelcomePlugin(Star):
         except (TypeError, ValueError):
             value = 0.0
         if value < 0:
-            return f"亏¥{abs(value) / 1000.0:.2f}"
+            return f"亏{abs(value) / 1000.0:.2f}元"
         if value > 0:
-            return f"赚¥{value / 1000.0:.2f}"
+            return f"赚{value / 1000.0:.2f}元"
         return "不赚不亏"
 
     async def _cmd_gift(self, args: list[str]) -> str:

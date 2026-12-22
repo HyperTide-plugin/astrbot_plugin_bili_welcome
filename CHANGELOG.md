@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [1.8.5] - 2026-12-21
+
+### Changed
+
+- 统一盈亏文案：盈利显示「赚x.xx元」，亏损显示「亏x.xx元」，零盈亏显示「不赚不亏」。
+- 覆盖盲盒感谢、礼物价值播报、WebUI 账本、`#礼物`/`#礼物榜` 查询。
+
+## [1.8.4] - 2026-12-21
+
+### Added
+
+- UID 定制欢迎：进房/大航海进房时优先匹配指定 UID 的专属欢迎模板。
+- WebUI「欢迎」页新增 UID 规则卡片编辑器：添加/删除/编辑/保存。
+- 新增 `GET /uid-welcome` 与 `POST /uid-welcome/save` 接口。
+- 新增 `uid_welcome.py`：规则解析、序列化、UID 匹配与校验。
+- 配置新增 `welcome.uid_welcome_enabled`、`welcome.uid_templates`。
+
+### Changed
+
+- UID 定制模板优先于普通欢迎和大航海模板，只发送一条欢迎消息。
+
 ## [1.8.3] - 2026-12-17
 
 ### Added
