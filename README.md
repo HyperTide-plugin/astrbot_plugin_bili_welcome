@@ -94,9 +94,9 @@ WebUI「欢迎」页提供 UID 定制欢迎卡片：
 
 查询方式：
 
-- WebUI「礼物」页：按 UID/昵称、房间号、时间范围查询；展示礼物总价值、盲盒成本、盲盒净盈亏、盲盒次数、用户排行和最近记录
-- `/biliwelcome gift [UID/昵称]`：个人礼物/盲盒账本与最近记录
-- `/biliwelcome gifts`：用户盲盒盈亏排行
+- WebUI「礼物」页：通过房间下拉选择单个直播间（或「全部房间」），展示房间收入明细表、礼物总价值、盲盒成本、盲盒净盈亏、盲盒次数、用户排行和最近记录；支持 UID/昵称、时间范围过滤
+- `/biliwelcome gift [UID/昵称] [room=房间号]`：个人/房间礼物账本与最近记录
+- `/biliwelcome gifts [room=房间号]`：用户盲盒盈亏排行
 
 账本文件：`data/plugin_data/astrbot_plugin_bili_welcome/gifts.db`。
 
@@ -104,9 +104,9 @@ WebUI「欢迎」页提供 UID 定制欢迎卡片：
 
 在直播间发送以下弹幕（前缀可在 `danmaku_commands.prefix` 修改）：
 
-- `#礼物` / `#盲盒` / `#记录`：查询自己的礼物价值、盲盒成本、盲盒净盈亏（赚/亏金额）
-- `#礼物 UID/昵称`：主播或管理员查询指定用户
-- `#礼物榜`：最近记录中的用户盲盒盈亏排行
+- `#礼物` / `#盲盒` / `#记录`：查询当前直播间内自己的礼物价值、盲盒成本、盲盒净盈亏
+- `#礼物 UID/昵称`：主播或管理员查询当前直播间内指定用户
+- `#礼物榜`：当前直播间的用户盲盒盈亏排行
 
 同一用户查询有冷却，默认 10 秒，避免刷屏。
 
@@ -294,8 +294,8 @@ data/plugin_data/astrbot_plugin_bili_welcome/credential.json
 | `/biliwelcome stop [房间号\|all]` | 停止全部或指定房间 |
 | `/biliwelcome restart [房间号\|all]` | 重启全部或指定房间 |
 | `/biliwelcome test [房间号] [昵称]` | 发送测试欢迎 |
-| `/biliwelcome gift [UID/昵称]` | 礼物/盲盒账本 |
-| `/biliwelcome gifts` | 用户盲盒盈亏排行 |
+| `/biliwelcome gift [UID/昵称] [room=房间号]` | 礼物/盲盒账本（默认全部房间） |
+| `/biliwelcome gifts [room=房间号]` | 用户盲盒盈亏排行（默认全部房间） |
 | `/biliwelcome login` | 扫码登录 |
 | `/biliwelcome recent [n]` | 最近事件 |
 | `/biliwelcome help` | 帮助 |

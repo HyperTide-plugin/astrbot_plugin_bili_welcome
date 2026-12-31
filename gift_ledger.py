@@ -215,13 +215,42 @@ class GiftLedger:
             "normal_value": 0,
         }
 
-    async def users(self, room_id: int | None = None, days: int = 0, limit: int = 100) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self._users_sync, room_id, days, limit)
+    async def users(
+        self,
+        room_id: int | None = None,
+        days: int = 0,
+        limit: int = 100,
+        uid: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._users_sync, room_id, days, limit, uid)
 
-    def _users_sync(self, room_id: int | None, days: int, limit: int) -> list[dict[str, Any]]:
-        where, params = self._where(None, room_id, days)
+    def _users_sync(
+        self,
+        room_id: int | None,
+        days: int,
+        limit: int,
+        uid: int | None = None,
+    ) -> list[dict[str, Any]]:
+        where, params = self._where(uid, room_id, days)
         sql = USERS_SQL + where + " GROUP BY uid ORDER BY blind_net ASC, blind_cost DESC LIMIT ?"
         params = list(params) + [max(1, min(500, int(limit)))]
+        with self._connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    async def room_summary(self, uid: int | None = None, days: int = 0) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._room_summary_sync, uid, days)
+
+    def _room_summary_sync(self, uid: int | None, days: int) -> list[dict[str, Any]]:
+        where, params = self._where(uid, None, days)
+        sql = (
+            "SELECT room_id, COUNT(*) AS records, "
+            "COALESCE(SUM(value_coin), 0) AS total_value, "
+            "COALESCE(SUM(box_cost), 0) AS blind_cost, "
+            "COALESCE(SUM(CASE WHEN blind = 1 THEN net_coin ELSE 0 END), 0) AS blind_net, "
+            "COALESCE(SUM(CASE WHEN blind = 1 THEN 1 ELSE 0 END), 0) AS blind_count "
+            "FROM gift_records" + where + " GROUP BY room_id ORDER BY total_value DESC"
+        )
         with self._connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
@@ -283,7 +312,7 @@ class GiftLedger:
         if uid:
             clauses.append("uid = ?")
             params.append(int(uid))
-        if room_id:
+        if room_id is not None:
             clauses.append("room_id = ?")
             params.append(int(room_id))
         if days and days > 0:

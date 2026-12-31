@@ -220,7 +220,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.8.5"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.8.6"},
             }
         )
 

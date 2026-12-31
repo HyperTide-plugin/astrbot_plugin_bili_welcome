@@ -166,7 +166,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.8.5",
+    "1.8.6",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -561,7 +561,7 @@ class BiliWelcomePlugin(Star):
         limit: int = 50,
     ) -> dict[str, Any]:
         summary = await self._ledger.summary(uid=uid, room_id=room_id, days=days)
-        users = await self._ledger.users(room_id=room_id, days=days, limit=100)
+        users = await self._ledger.users(room_id=room_id, days=days, limit=100, uid=uid)
         records = await self._ledger.records(
             uid=uid,
             room_id=room_id,
@@ -569,7 +569,32 @@ class BiliWelcomePlugin(Star):
             limit=limit,
             blind_only=False,
         )
-        return {"summary": summary, "users": users, "records": records}
+        by_room = await self._ledger.room_summary(uid=uid, days=days)
+        options: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for room in self._rooms.values():
+            rid = int(room.real_room_id or room.room_id or 0)
+            if rid <= 0 or rid in seen:
+                continue
+            seen.add(rid)
+            options.append({"room_id": rid, "label": room.note or f"房间 {rid}"})
+        labels = {int(item["room_id"]): str(item["label"]) for item in options}
+        for item in by_room:
+            rid = int(item.get("room_id") or 0)
+            label = labels.get(rid)
+            if not label:
+                label = "未关联房间" if rid == 0 else f"历史房间 {rid}"
+                options.append({"room_id": rid, "label": label})
+                labels[rid] = label
+            item["label"] = label
+        return {
+            "summary": summary,
+            "users": users,
+            "records": records,
+            "by_room": by_room,
+            "room_options": options,
+            "selected_room": room_id,
+        }
 
     async def gift_find_user(self, text: str) -> tuple[int | None, str]:
         return await self._ledger.find_user(text)
@@ -797,8 +822,9 @@ class BiliWelcomePlugin(Star):
         if not self._cooldown_ok(room.last_danmaku_cmd, (event.uid, head), cooldown):
             return True
         try:
+            room_filter = int(room.real_room_id or room.room_id or 0) or None
             if head in ("礼物榜", "账单榜"):
-                users = await self._ledger.users(limit=3)
+                users = await self._ledger.users(room_id=room_filter, limit=3)
                 if not users:
                     self._enqueue(room, "暂无礼物记录", "礼物榜")
                     return True
@@ -821,7 +847,7 @@ class BiliWelcomePlugin(Star):
                     self._enqueue(room, "没有找到该用户的礼物记录", "礼物查询")
                     return True
                 target_name = resolved or parts[1]
-            summary = await self._ledger.summary(uid=target_uid)
+            summary = await self._ledger.summary(uid=target_uid, room_id=room_filter)
             self._enqueue(room, self._gift_summary_text(target_name, summary), f"礼物查询 {target_name}")
         except Exception as exc:  # noqa: BLE001
             logger.debug("[BiliWelcome] 弹幕礼物查询失败: %s", exc)
@@ -1235,7 +1261,7 @@ class BiliWelcomePlugin(Star):
             return
 
         if sub in ("gifts", "账本", "礼物榜"):
-            yield event.plain_result(await self._cmd_gifts())
+            yield event.plain_result(await self._cmd_gifts(args))
             return
 
         if sub in ("recent", "最近"):
@@ -1292,19 +1318,44 @@ class BiliWelcomePlugin(Star):
             return f"赚{value / 1000.0:.2f}元"
         return "不赚不亏"
 
+    @staticmethod
+    def _extract_room_filter(args: list[str]) -> tuple[int | None, list[str], str]:
+        room_filter: int | None = None
+        rest: list[str] = []
+        for token in args or []:
+            if not str(token).lower().startswith("room="):
+                rest.append(str(token))
+                continue
+            raw = str(token).split("=", 1)[1].strip()
+            if raw.lower() in ("all", "*"):
+                room_filter = None
+                continue
+            try:
+                value = int(raw)
+                if value < 0:
+                    raise ValueError
+            except ValueError:
+                return None, [], "房间号必须是数字，或 room=all"
+            room_filter = value
+        return room_filter, rest, ""
+
     async def _cmd_gift(self, args: list[str]) -> str:
-        text = " ".join(args).strip()
+        room_filter, rest, error = self._extract_room_filter(args)
+        if error:
+            return error
+        text = " ".join(rest).strip()
         uid: int | None = None
         name = ""
         if text:
             uid, name = await self.gift_find_user(text)
             if uid is None:
                 return f"没有找到「{text}」的礼物记录。"
-        summary = await self._ledger.summary(uid=uid)
-        records = await self._ledger.records(uid=uid, limit=6)
+        summary = await self._ledger.summary(uid=uid, room_id=room_filter)
+        records = await self._ledger.records(uid=uid, room_id=room_filter, limit=6)
         title = f"{name}（UID {uid}）" if uid else "全部用户"
+        room_title = f"房间 {room_filter}" if room_filter is not None else "全部房间"
         lines = [
-            f"礼物账本：{title}",
+            f"礼物账本：{title} · {room_title}",
             f"礼物总价值：¥{self._yuan(summary.get('total_value'))}",
             f"盲盒成本：¥{self._yuan(summary.get('blind_cost'))}",
             f"盲盒净盈亏：{self._net_text(summary.get('blind_net'))}",
@@ -1322,11 +1373,15 @@ class BiliWelcomePlugin(Star):
                 )
         return "\n".join(lines)
 
-    async def _cmd_gifts(self) -> str:
-        users = await self._ledger.users(limit=10)
+    async def _cmd_gifts(self, args: list[str] | None = None) -> str:
+        room_filter, _rest, error = self._extract_room_filter(args or [])
+        if error:
+            return error
+        users = await self._ledger.users(room_id=room_filter, limit=10)
+        room_title = f"房间 {room_filter}" if room_filter is not None else "全部房间"
         if not users:
-            return "暂无礼物记录。"
-        lines = ["用户盲盒盈亏（净盈亏升序）："]
+            return f"{room_title}暂无礼物记录。"
+        lines = [f"用户盲盒盈亏（{room_title}，净盈亏升序）："]
         for user in users:
             lines.append(
                 f"{user.get('uname')}（{user.get('uid')}）"
@@ -1490,8 +1545,8 @@ class BiliWelcomePlugin(Star):
             "/biliwelcome rooms — 房间列表\n"
             "/biliwelcome start|stop|restart [房间号|all]\n"
             "/biliwelcome test [房间号] [昵称]\n"
-            "/biliwelcome gift [UID/昵称] — 礼物/盲盒账本\n"
-            "/biliwelcome gifts — 用户盲盒盈亏榜\n"
+            "/biliwelcome gift [UID/昵称] [room=房间号] — 礼物/盲盒账本\n"
+            "/biliwelcome gifts [room=房间号] — 用户盲盒盈亏榜\n"
             "/biliwelcome login — 扫码登录 B 站账号\n"
             "/biliwelcome recent [n] — 最近事件\n"
             "/biliwelcome help — 本帮助"
