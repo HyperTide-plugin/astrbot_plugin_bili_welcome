@@ -36,7 +36,7 @@ from .bili_client import (
 from .page_api import BiliWelcomePageApi
 from .keywords import match_keyword_rule, parse_keyword_rules
 from .gift_ledger import GiftLedger, gift_value_coin
-from .checkin_ledger import CheckinLedger, normalize_checkin_template
+from .checkin_ledger import CheckinLedger, checkin_day_start, normalize_checkin_template
 from .uid_welcome import match_uid_welcome, parse_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
@@ -59,7 +59,7 @@ DEFAULT_GUARD_TEMPLATES = {
 }
 DEFAULT_FOLLOW = "感谢 {uname} 的关注~"
 DEFAULT_SHARE = "感谢分享直播间~"
-DEFAULT_GIFT = "感谢 {uname} 送出的 {gift_name} ×{gift_num}（¥{value}）！"
+DEFAULT_GIFT = "感谢 {uname} 送出的 {gift_name} ×{gift_num}（{value}元）！"
 DEFAULT_BLIND_GIFT = "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
 DEFAULT_GUARD_BUY = "感谢 {uname} 开通{guard}！"
 DEFAULT_LIKE = "感谢 {uname} 的点赞~"
@@ -115,6 +115,18 @@ class RoomRuntime:
         return str(self.config.get("note") or "")
 
     @property
+    def anchor_name(self) -> str:
+        return str(self.config.get("anchor_name") or "").strip()
+
+    @property
+    def display_name(self) -> str:
+        if self.note:
+            return self.note
+        if self.anchor_name:
+            return f"{self.anchor_name}的直播间"
+        return f"房间 {self.room_id}"
+
+    @property
     def real_room_id(self) -> int:
         return int(self.client.real_room_id) if self.client else self.room_id
 
@@ -151,6 +163,8 @@ class RoomRuntime:
             "anchor_uid": self.anchor_uid,
             "enabled": self.enabled,
             "note": self.note,
+            "anchor_name": self.anchor_name,
+            "display_name": self.display_name,
             "connected": self.connected,
             "auth_ok": self.auth_ok,
             "live_status": self.live_status,
@@ -167,7 +181,7 @@ class RoomRuntime:
     PLUGIN_NAME,
     "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.10.1",
+    "1.12.8",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
@@ -424,6 +438,19 @@ class BiliWelcomePlugin(Star):
                 logger.debug("[BiliWelcome] 房间 %s 监听循环异常: %s", room.room_id, exc)
             await asyncio.sleep(interval)
 
+    async def _refresh_anchor_name(self, room: RoomRuntime) -> None:
+        if not room.anchor_uid or room.anchor_name:
+            return
+        try:
+            api = await self._ensure_api()
+            info = await api.fetch_anchor_info(room.anchor_uid)
+            name = str(info.get("uname") or "").strip()
+            if name:
+                room.config["anchor_name"] = name
+                self._save_room_configs()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[BiliWelcome] 获取主播昵称失败: %s", exc)
+
     async def _start_room(self, room: RoomRuntime) -> tuple[bool, str]:
         if not room.enabled:
             return False, "房间已停用"
@@ -436,6 +463,7 @@ class BiliWelcomePlugin(Star):
         except Exception as exc:  # noqa: BLE001
             room.last_error = str(exc)
             return False, f"初始化 HTTP 会话失败：{exc}"
+        await self._refresh_anchor_name(room)
 
         if not room.watch_task or room.watch_task.done():
             room.watch_task = self._spawn(self._watch_room(room))
@@ -519,6 +547,9 @@ class BiliWelcomePlugin(Star):
             return
         if not self._cfg_bool("enabled", True):
             return
+        for room in self._rooms.values():
+            if room.anchor_uid and not room.anchor_name:
+                self._spawn(self._refresh_anchor_name(room))
         if not self._cfg_bool("connection.auto_start", True):
             return
         await self._start_all()
@@ -595,7 +626,7 @@ class BiliWelcomePlugin(Star):
             if rid <= 0 or rid in seen:
                 continue
             seen.add(rid)
-            options.append({"room_id": rid, "label": room.note or f"房间 {rid}"})
+            options.append({"room_id": rid, "label": room.display_name})
         labels = {int(item["room_id"]): str(item["label"]) for item in options}
         for item in by_room:
             rid = int(item.get("room_id") or 0)
@@ -737,7 +768,7 @@ class BiliWelcomePlugin(Star):
             default = (
                 "盲盒 {box_name}：{uname} 开出 {gift_name}×{gift_num}，{net_text}"
                 if event.is_blind
-                else "感谢 {uname} 的 {gift_name}×{gift_num}（¥{value}）"
+                else "感谢 {uname} 的 {gift_name}×{gift_num}（{value}元）"
             )
             template = str(self._cfg(f"gift_notify.{template_key}", default) or default)
         else:
@@ -797,7 +828,7 @@ class BiliWelcomePlugin(Star):
         if is_blind and not self._template_has_net(text):
             return text + "（{net_text}）"
         if not self._template_has_value(text):
-            return text + "（¥{value}）"
+            return text + "（{value}元）"
         return text
 
     def _is_query_admin(self, room: RoomRuntime, event: LiveEvent) -> bool:
@@ -806,9 +837,37 @@ class BiliWelcomePlugin(Star):
         admins = self._cfg("commands.admin_uids", []) or []
         return str(event.uid) in {str(item) for item in admins}
 
+    def _gift_room_summary_lines(self, summary: dict[str, Any], today: bool = False) -> list[str]:
+        max_chars = self._cfg_int("send.max_chars", 20)
+        if not summary or not summary.get("records"):
+            return ["今日暂无记录" if today else "本房暂无记录"]
+        total = float(summary.get("total_value") or 0) / 1000.0
+        cost = float(summary.get("blind_cost") or 0) / 1000.0
+        net = float(summary.get("blind_net") or 0) / 1000.0
+        prefix = "今日" if today else "本房"
+        candidates: list[list[str]] = []
+        for decimals in (1, 0):
+            if net > 0:
+                net_text = f"赚{abs(net):.{decimals}f}元"
+            elif net < 0:
+                net_text = f"亏{abs(net):.{decimals}f}元"
+            else:
+                net_text = "平"
+            candidates.append(
+                [
+                    f"{prefix}总计{total:.{decimals}f}元",
+                    f"盲盒成本{cost:.{decimals}f}元 {net_text}",
+                ]
+            )
+        for lines in candidates:
+            if all(len(line) <= max_chars for line in lines):
+                return lines
+        fallback = candidates[-1]
+        return [clamp_text(line, max_chars) for line in fallback]
+
     def _gift_summary_text(self, name: str, summary: dict[str, Any]) -> str:
         if not summary or not summary.get("records"):
-            return f"{name} 暂无礼物记录"
+            return f"{name} 暂无记录"
         blind_net = summary.get("blind_net") or 0
         if blind_net > 0:
             net_text = f"赚{blind_net / 1000.0:.1f}元"
@@ -817,8 +876,8 @@ class BiliWelcomePlugin(Star):
         else:
             net_text = "不赚不亏"
         line = (
-            f"{name} 礼¥{(summary.get('total_value') or 0) / 1000.0:.1f} "
-            f"盒¥{(summary.get('blind_cost') or 0) / 1000.0:.1f} "
+            f"{name} 礼{(summary.get('total_value') or 0) / 1000.0:.1f} "
+            f"盲盒{(summary.get('blind_cost') or 0) / 1000.0:.1f} "
             f"{net_text}"
         )
         return clamp_text(line, self._cfg_int("send.max_chars", 20))
@@ -834,7 +893,7 @@ class BiliWelcomePlugin(Star):
             return False
         parts = body.split()
         head = parts[0]
-        if head not in ("礼物", "盲盒", "记录", "查询", "礼物榜", "账单榜", "签到", "签到榜"):
+        if head not in ("礼物", "盲盒", "记录", "查询", "礼物榜", "账单榜", "礼物统计", "本房礼物", "今日礼物", "今日收入", "今日礼物统计", "签到", "签到榜"):
             return False
         cooldown = max(0, self._cfg_int("danmaku_commands.cooldown", 10))
         if not self._cooldown_ok(room.last_danmaku_cmd, (event.uid, head), cooldown):
@@ -843,10 +902,21 @@ class BiliWelcomePlugin(Star):
             if head in ("签到", "签到榜"):
                 return await self._handle_checkin_command(room, event, head)
             room_filter = int(room.real_room_id or room.room_id or 0) or None
+            if head in ("今日礼物", "今日收入", "今日礼物统计"):
+                since = checkin_day_start(reset_hour=self._cfg_int("checkin.reset_hour", 4))
+                summary = await self._ledger.summary(room_id=room_filter, since_ts=since)
+                for line in self._gift_room_summary_lines(summary, today=True):
+                    self._enqueue(room, line, "今日礼物统计")
+                return True
+            if head in ("礼物统计", "本房礼物"):
+                summary = await self._ledger.summary(room_id=room_filter)
+                for line in self._gift_room_summary_lines(summary):
+                    self._enqueue(room, line, "礼物统计")
+                return True
             if head in ("礼物榜", "账单榜"):
                 users = await self._ledger.users(room_id=room_filter, limit=3)
                 if not users:
-                    self._enqueue(room, "暂无礼物记录", "礼物榜")
+                    self._enqueue(room, "暂无记录", "礼物榜")
                     return True
                 parts_text = []
                 for user in users:
@@ -860,11 +930,11 @@ class BiliWelcomePlugin(Star):
             target_name = event.uname
             if len(parts) > 1:
                 if not self._is_query_admin(room, event):
-                    self._enqueue(room, "只能查询自己的礼物记录", "礼物查询")
+                    self._enqueue(room, "只能查询自己的记录", "礼物查询")
                     return True
                 target_uid, resolved = await self.gift_find_user(parts[1])
                 if target_uid is None:
-                    self._enqueue(room, "没有找到该用户的礼物记录", "礼物查询")
+                    self._enqueue(room, "没有找到该用户的记录", "礼物查询")
                     return True
                 target_name = resolved or parts[1]
             summary = await self._ledger.summary(uid=target_uid, room_id=room_filter)
@@ -877,6 +947,13 @@ class BiliWelcomePlugin(Star):
         return int(room.real_room_id or room.room_id or 0)
 
     def _has_room_medal(self, room: RoomRuntime, event: LiveEvent) -> bool:
+        anchor_uid = int(room.anchor_uid or 0)
+        if (
+            anchor_uid
+            and int(event.uid or 0) == anchor_uid
+            and self._cfg_bool("checkin.allow_anchor", True)
+        ):
+            return True
         if not self._cfg_bool("checkin.require_medal", True):
             return True
         min_level = max(1, self._cfg_int("checkin.medal_min_level", 1))
@@ -885,7 +962,6 @@ class BiliWelcomePlugin(Star):
         medal_uid = int(event.medal_uid or 0)
         if medal_uid <= 0:
             return False
-        anchor_uid = int(room.anchor_uid or 0)
         return not anchor_uid or medal_uid == anchor_uid
 
     @staticmethod
@@ -1018,11 +1094,11 @@ class BiliWelcomePlugin(Star):
                 return
             if not text or text[0] in "/#＃":
                 return
-            rules = parse_keyword_rules(self._cfg("keyword_reply.rules", ""))
+            rules = parse_keyword_rules(self._room_cfg(room, "keyword_reply", "rules", ""))
             rule = match_keyword_rule(rules, text)
             if not rule:
                 return
-            cooldown = max(0, self._cfg_int("keyword_reply.cooldown", 30))
+            cooldown = max(0, int(self._room_cfg(room, "keyword_reply", "cooldown", 30) or 0))
             key = (str(rule.get("keyword") or ""), bool(rule.get("exact")), event.uid)
             if not self._cooldown_ok(room.last_keyword, key, cooldown):
                 return
@@ -1295,7 +1371,6 @@ class BiliWelcomePlugin(Star):
             logger.warning("[BiliWelcome] 发送队列已满，丢弃：%s", cleaned)
 
     async def _sender_loop(self) -> None:
-        interval = max(0.5, self._cfg_float("send.interval", 1.2))
         while not self._closed:
             try:
                 room_key, room_id, text, meta = await self._queue.get()
@@ -1314,6 +1389,8 @@ class BiliWelcomePlugin(Star):
                 await self._send_with_retry(room, room_id, text)
             finally:
                 self._queue.task_done()
+                # B 站同一账号发言有频率限制；即使配置被改小也强制不低于 2.5 秒。
+                interval = max(2.5, self._cfg_float("send.interval", 3.0))
                 await asyncio.sleep(interval)
 
     async def _send_with_retry(self, room: RoomRuntime | None, room_id: int, text: str) -> None:
@@ -1345,7 +1422,7 @@ class BiliWelcomePlugin(Star):
                 if room:
                     room.stats["send_fail"] += 1
                 logger.warning("[BiliWelcome] 发送异常：%s（第 %s 次）", exc, attempt + 1)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(max(3.0, self._cfg_float("send.interval", 3.0)))
 
     # ------------------------------------------------------------------ 指令
     @filter.command("biliwelcome")
@@ -1682,6 +1759,8 @@ class BiliWelcomePlugin(Star):
             "/biliwelcome test [房间号] [昵称]\n"
             "/biliwelcome gift [UID/昵称] [room=房间号] — 礼物/盲盒账本\n"
             "/biliwelcome gifts [room=房间号] — 用户盲盒盈亏榜\n"
+            "直播弹幕：#礼物统计 — 本房间礼物总收入/盲盒成本/盈亏\n"
+            "直播弹幕：#今日礼物 — 今日礼物收入/盲盒成本/盈亏\n"
             "/biliwelcome login — 扫码登录 B 站账号\n"
             "/biliwelcome recent [n] — 最近事件\n"
             "/biliwelcome help — 本帮助"
@@ -1699,7 +1778,7 @@ class BiliWelcomePlugin(Star):
             else:
                 state = "未连接"
             lines.append(
-                f"- {room.room_id or room.anchor_uid}（{room.note or '未命名'}）[{state}] "
+                f"- {room.room_id or room.anchor_uid}（{room.display_name}）[{state}] "
                 f"欢迎 {room.stats['welcomed']} / 发送 {room.stats['sent_ok']}/{room.stats['send_fail']}"
             )
             if room.last_error:
@@ -1713,7 +1792,7 @@ class BiliWelcomePlugin(Star):
         for room in self._rooms.values():
             lines.append(
                 f"- id={room.key} room={room.room_id or '?'} uid={room.anchor_uid or '?'} "
-                f"enabled={'是' if room.enabled else '否'} note={room.note or ''}"
+                f"display={room.display_name} enabled={'是' if room.enabled else '否'} note={room.note or ''}"
             )
         return "\n".join(lines)
 

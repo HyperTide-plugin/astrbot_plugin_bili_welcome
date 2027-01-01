@@ -21,6 +21,7 @@ from .checkin_ledger import normalize_checkin_template
 from .uid_welcome import parse_uid_welcome, serialize_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
+    deep_merge,
     duplicate_room,
     effective_group,
     new_room,
@@ -42,7 +43,7 @@ GROUP_LABELS = {
     "send": "发送控制",
     "commands": "指令权限",
 }
-ROOM_GROUPS = ("welcome", "thanks", "ai")
+ROOM_GROUPS = ("welcome", "thanks", "ai", "keyword_reply")
 
 
 def _get_nested(data: Any, path) -> tuple[bool, Any]:
@@ -121,8 +122,12 @@ class BiliWelcomePageApi:
             ("/providers", self.get_providers, ["GET"], "List chat providers"),
             ("/keywords", self.get_keywords, ["GET"], "List keyword reply rules"),
             ("/keywords/save", self.save_keywords, ["POST"], "Save keyword reply rules"),
+            ("/keywords/reset", self.reset_keywords, ["POST"], "Reset room keyword overrides"),
             ("/uid-welcome", self.get_uid_welcome, ["GET"], "List UID welcome rules"),
             ("/uid-welcome/save", self.save_uid_welcome, ["POST"], "Save UID welcome rules"),
+            ("/welcome/overview", self.get_welcome_overview, ["GET"], "Welcome config scope"),
+            ("/welcome/save", self.save_welcome, ["POST"], "Save welcome config scope"),
+            ("/welcome/reset", self.reset_welcome, ["POST"], "Reset room welcome overrides"),
             ("/checkin/overview", self.get_checkin_overview, ["GET"], "Check-in overview"),
             ("/checkin/backfill", self.backfill_checkin, ["POST"], "Backfill a check-in"),
             ("/checkin/reset", self.reset_checkin, ["POST"], "Reset user check-ins"),
@@ -226,7 +231,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.10.1"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.12.8"},
             }
         )
 
@@ -306,6 +311,7 @@ class BiliWelcomePageApi:
     async def add_room(self):
         payload = await request.json(default={})
         note = str(payload.get("note") or "").strip()
+        anchor_name = str(payload.get("anchor_name") or "").strip()
         try:
             room_id = int(str(payload.get("room_id") or 0).strip())
         except (TypeError, ValueError):
@@ -324,6 +330,12 @@ class BiliWelcomePageApi:
                 info = await api.resolve_room(0, uid)
                 room_id = int(info.get("room_id") or 0)
                 uid = int(info.get("anchor_uid") or uid)
+                if room_id > 0 and uid > 0 and not anchor_name:
+                    try:
+                        anchor = await api.fetch_anchor_info(uid)
+                        anchor_name = str(anchor.get("uname") or "").strip()
+                    except Exception:
+                        pass
             except Exception as exc:  # noqa: BLE001
                 return error_response(f"UID 反查失败：{type(exc).__name__}: {exc}", status_code=502)
             finally:
@@ -332,8 +344,22 @@ class BiliWelcomePageApi:
             return error_response("没有解析到直播间号", status_code=404)
         if duplicate_room([room.config for room in self.plugin._rooms.values()], room_id):
             return error_response(f"直播间 {room_id} 已经在列表里", status_code=409)
+        if not anchor_name or uid <= 0:
+            api = BiliApi(self.plugin._credential)
+            try:
+                await api.start()
+                if uid <= 0:
+                    info = await api.resolve_room(room_id, 0)
+                    uid = int(info.get("anchor_uid") or 0)
+                if uid > 0 and not anchor_name:
+                    anchor = await api.fetch_anchor_info(uid)
+                    anchor_name = str(anchor.get("uname") or "").strip()
+            except Exception:
+                pass
+            finally:
+                await api.close()
 
-        config = new_room(room_id, uid, note)
+        config = new_room(room_id, uid, note, anchor_name)
         room = self.plugin._new_room_runtime(config)
         self.plugin._rooms[room.key] = room
         self.plugin._save_room_configs()
@@ -358,9 +384,13 @@ class BiliWelcomePageApi:
                     return error_response(f"{field} 必须是数字", status_code=400)
                 if value != int(room.config.get(field) or 0):
                     room.config[field] = value
+                    if field == "anchor_uid":
+                        room.config["anchor_name"] = ""
                     restart = True
         if "note" in payload:
-            room.config["note"] = str(payload.get("note") or "")
+            room.config["note"] = str(payload.get("note") or "").strip()
+        if "anchor_name" in payload:
+            room.config["anchor_name"] = str(payload.get("anchor_name") or "").strip()
         if "enabled" in payload:
             enabled = bool(payload.get("enabled"))
             if enabled != bool(room.config.get("enabled", True)):
@@ -435,7 +465,10 @@ class BiliWelcomePageApi:
             if group not in overrides:
                 continue
             value = overrides.get(group)
-            current[group] = value if isinstance(value, dict) else {}
+            current[group] = deep_merge(
+                current.get(group) if isinstance(current.get(group), dict) else {},
+                value if isinstance(value, dict) else {},
+            )
         room.config["overrides"] = current
         self.plugin._save_room_configs()
         return json_response({"ok": True, "room": room.public_dict(), "overview": self._overview_data()})
@@ -551,15 +584,49 @@ class BiliWelcomePageApi:
         data["user_name"] = user_name
         return json_response(data)
 
+    def _keyword_room_options(self) -> list[dict[str, Any]]:
+        options = []
+        for room in self.plugin._rooms.values():
+            overrides = room.config.get("overrides")
+            override = overrides.get("keyword_reply") if isinstance(overrides, dict) else None
+            options.append(
+                {
+                    "id": room.key,
+                    "room_id": room.real_room_id or room.room_id,
+                    "label": room.display_name,
+                    "has_override": bool(override),
+                }
+            )
+        return options
+
     async def get_keywords(self):
-        raw = str(self.plugin._cfg("keyword_reply.rules", "") or "")
-        rules = group_keyword_rules(parse_keyword_rules(raw))
+        room_raw = str(request.query.get("room_id", "") or "").strip()
+        room = None
+        if room_raw:
+            room = self.plugin._find_room(room_raw)
+            if room is None:
+                return error_response("没有找到该直播间", status_code=404)
+        if room is not None:
+            effective = effective_group(self.plugin.config, room.config, "keyword_reply")
+            raw = str(effective.get("rules", "") or "")
+            enabled = bool(effective.get("enabled", False))
+            cooldown = int(effective.get("cooldown", 30) or 0)
+            override = (room.config.get("overrides") or {}).get("keyword_reply")
+            inherited = not bool(override)
+        else:
+            raw = str(self.plugin._cfg("keyword_reply.rules", "") or "")
+            enabled = self.plugin._cfg_bool("keyword_reply.enabled", False)
+            cooldown = self.plugin._cfg_int("keyword_reply.cooldown", 30)
+            inherited = True
         return json_response(
             {
-                "enabled": self.plugin._cfg_bool("keyword_reply.enabled", False),
-                "cooldown": self.plugin._cfg_int("keyword_reply.cooldown", 30),
-                "rules": rules,
+                "enabled": enabled,
+                "cooldown": cooldown,
+                "rules": group_keyword_rules(parse_keyword_rules(raw)),
                 "raw": raw,
+                "room_id": room.key if room is not None else "",
+                "inherited": inherited,
+                "room_options": self._keyword_room_options(),
             }
         )
 
@@ -576,17 +643,36 @@ class BiliWelcomePageApi:
         except (TypeError, ValueError) as exc:
             return error_response(f"关键词规则校验失败：{exc}", status_code=400)
         enabled = bool(payload.get("enabled", False))
-        config = self.plugin.config
-        section = config.get("keyword_reply") if isinstance(config.get("keyword_reply"), dict) else {}
-        section = dict(section)
-        section["enabled"] = enabled
-        section["cooldown"] = cooldown
-        section["rules"] = text
-        config["keyword_reply"] = section
-        try:
-            saved = await self._persist()
-        except Exception as exc:  # noqa: BLE001
-            return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        room_raw = str(payload.get("room_id") or "").strip()
+        if room_raw:
+            room = self.plugin._find_room(room_raw)
+            if room is None:
+                return error_response("没有找到该直播间", status_code=404)
+            overrides = room.config.setdefault("overrides", {})
+            overrides = overrides if isinstance(overrides, dict) else {}
+            overrides["keyword_reply"] = {
+                "enabled": enabled,
+                "cooldown": cooldown,
+                "rules": text,
+            }
+            room.config["overrides"] = overrides
+            try:
+                self.plugin._save_room_configs()
+            except Exception as exc:  # noqa: BLE001
+                return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+            saved = True
+        else:
+            config = self.plugin.config
+            section = config.get("keyword_reply") if isinstance(config.get("keyword_reply"), dict) else {}
+            section = dict(section)
+            section["enabled"] = enabled
+            section["cooldown"] = cooldown
+            section["rules"] = text
+            config["keyword_reply"] = section
+            try:
+                saved = await self._persist()
+            except Exception as exc:  # noqa: BLE001
+                return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
         return json_response(
             {
                 "saved": bool(saved),
@@ -594,6 +680,170 @@ class BiliWelcomePageApi:
                 "cooldown": cooldown,
                 "rules": group_keyword_rules(parse_keyword_rules(text)),
                 "raw": text,
+                "room_id": room_raw,
+                "inherited": not bool(room_raw),
+                "room_options": self._keyword_room_options(),
+            }
+        )
+
+    async def reset_keywords(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少房间对象", status_code=400)
+        room_raw = str(payload.get("room_id") or "").strip()
+        if not room_raw:
+            return error_response("缺少 room_id", status_code=400)
+        room = self.plugin._find_room(room_raw)
+        if room is None:
+            return error_response("没有找到该直播间", status_code=404)
+        overrides = room.config.get("overrides")
+        if isinstance(overrides, dict):
+            overrides.pop("keyword_reply", None)
+        try:
+            self.plugin._save_room_configs()
+        except Exception as exc:  # noqa: BLE001
+            return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        effective = effective_group(self.plugin.config, room.config, "keyword_reply")
+        return json_response(
+            {
+                "ok": True,
+                "enabled": bool(effective.get("enabled", False)),
+                "cooldown": int(effective.get("cooldown", 30) or 0),
+                "rules": group_keyword_rules(parse_keyword_rules(str(effective.get("rules", "") or ""))),
+                "room_id": room.key,
+                "inherited": True,
+                "room_options": self._keyword_room_options(),
+            }
+        )
+
+    def _welcome_room_options(self) -> list[dict[str, Any]]:
+        options = []
+        for room in self.plugin._rooms.values():
+            overrides = room.config.get("overrides")
+            override = overrides.get("welcome") if isinstance(overrides, dict) else None
+            options.append(
+                {
+                    "id": room.key,
+                    "room_id": room.real_room_id or room.room_id,
+                    "label": room.display_name,
+                    "has_override": bool(override),
+                }
+            )
+        return options
+
+    def _welcome_effective_values(self, room: Any | None) -> dict[str, Any]:
+        values = self._values().get("welcome", {})
+        values = values if isinstance(values, dict) else {}
+        if room is None:
+            return dict(values)
+        effective = effective_group(self.plugin.config, room.config, "welcome")
+        return deep_merge(values, effective)
+
+    async def get_welcome_overview(self):
+        room_raw = str(request.query.get("room_id", "") or "").strip()
+        room = None
+        if room_raw:
+            room = self.plugin._find_room(room_raw)
+            if room is None:
+                return error_response("没有找到该直播间", status_code=404)
+        values = self._welcome_effective_values(room)
+        override = (room.config.get("overrides") or {}).get("welcome") if room is not None else None
+        return json_response(
+            {
+                "values": values,
+                "uid_rules": parse_uid_welcome(values.get("uid_templates", "")),
+                "room_id": room.key if room is not None else "",
+                "inherited": not bool(override) if room is not None else True,
+                "room_options": self._welcome_room_options(),
+            }
+        )
+
+    async def save_welcome(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少欢迎配置对象", status_code=400)
+        values = payload.get("values")
+        values = values if isinstance(values, dict) else {}
+        room_raw = str(payload.get("room_id") or "").strip()
+        room = None
+        if room_raw:
+            room = self.plugin._find_room(room_raw)
+            if room is None:
+                return error_response("没有找到该直播间", status_code=404)
+        merged = deep_merge(self._welcome_effective_values(room), values)
+        rules = payload.get("rules")
+        if rules is not None:
+            if not isinstance(rules, list):
+                return error_response("rules 必须是数组", status_code=400)
+            try:
+                merged["uid_templates"] = serialize_uid_welcome(rules)
+            except (TypeError, ValueError) as exc:
+                return error_response(f"UID 欢迎规则校验失败：{exc}", status_code=400)
+        schema = self._load_schema()
+        try:
+            for path, field in _walk_schema(schema):
+                if path[0] != "welcome" or field.get("type") == "object":
+                    continue
+                if path == ("welcome", "uid_templates"):
+                    continue
+                present, value = _get_nested(merged, path)
+                if present:
+                    _set_nested(merged, path, _coerce_value(field, value))
+        except (TypeError, ValueError) as exc:
+            return error_response(f"欢迎配置校验失败：{exc}", status_code=400)
+        if room is not None:
+            overrides = room.config.setdefault("overrides", {})
+            overrides = overrides if isinstance(overrides, dict) else {}
+            overrides["welcome"] = merged
+            room.config["overrides"] = overrides
+            try:
+                self.plugin._save_room_configs()
+            except Exception as exc:  # noqa: BLE001
+                return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+            saved = True
+        else:
+            self.plugin.config["welcome"] = merged
+            try:
+                saved = await self._persist()
+            except Exception as exc:  # noqa: BLE001
+                return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        return json_response(
+            {
+                "saved": bool(saved),
+                "values": merged,
+                "uid_rules": parse_uid_welcome(merged.get("uid_templates", "")),
+                "room_id": room.key if room is not None else "",
+                "inherited": not bool(room),
+                "room_options": self._welcome_room_options(),
+            }
+        )
+
+    async def reset_welcome(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少房间对象", status_code=400)
+        room_raw = str(payload.get("room_id") or "").strip()
+        if not room_raw:
+            return error_response("缺少 room_id", status_code=400)
+        room = self.plugin._find_room(room_raw)
+        if room is None:
+            return error_response("没有找到该直播间", status_code=404)
+        overrides = room.config.get("overrides")
+        if isinstance(overrides, dict):
+            overrides.pop("welcome", None)
+        try:
+            self.plugin._save_room_configs()
+        except Exception as exc:  # noqa: BLE001
+            return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
+        values = self._welcome_effective_values(room)
+        return json_response(
+            {
+                "ok": True,
+                "values": values,
+                "uid_rules": parse_uid_welcome(values.get("uid_templates", "")),
+                "room_id": room.key,
+                "inherited": True,
+                "room_options": self._welcome_room_options(),
             }
         )
 
@@ -666,7 +916,7 @@ class BiliWelcomePageApi:
             if rid <= 0 or rid in seen:
                 continue
             seen.add(rid)
-            options.append({"room_id": rid, "label": room.note or f"房间 {rid}"})
+            options.append({"room_id": rid, "label": room.display_name})
         labels = {int(item["room_id"]): item["label"] for item in options}
         for rid in await self.plugin._checkins.room_ids():
             if rid in seen:

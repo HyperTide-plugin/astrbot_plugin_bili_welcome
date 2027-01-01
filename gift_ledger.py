@@ -200,11 +200,23 @@ class GiftLedger:
             )
             return {"inserted": int(cursor.lastrowid), "net_coin": net_coin}
 
-    async def summary(self, uid: int | None = None, room_id: int | None = None, days: int = 0) -> dict[str, Any]:
-        return await asyncio.to_thread(self._summary_sync, uid, room_id, days)
+    async def summary(
+        self,
+        uid: int | None = None,
+        room_id: int | None = None,
+        days: int = 0,
+        since_ts: float | None = None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._summary_sync, uid, room_id, days, since_ts)
 
-    def _summary_sync(self, uid: int | None, room_id: int | None, days: int) -> dict[str, Any]:
-        where, params = self._where(uid, room_id, days)
+    def _summary_sync(
+        self,
+        uid: int | None,
+        room_id: int | None,
+        days: int,
+        since_ts: float | None = None,
+    ) -> dict[str, Any]:
+        where, params = self._where(uid, room_id, days, since_ts)
         sql = SUMMARY_SQL + where
         with self._connection() as conn:
             row = conn.execute(sql, params).fetchone()
@@ -308,7 +320,12 @@ class GiftLedger:
         return None, ""
 
     @staticmethod
-    def _where(uid: int | None, room_id: int | None, days: int) -> tuple[str, list[Any]]:
+    def _where(
+        uid: int | None,
+        room_id: int | None,
+        days: int,
+        since_ts: float | None = None,
+    ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if uid:
@@ -317,7 +334,10 @@ class GiftLedger:
         if room_id is not None:
             clauses.append("room_id = ?")
             params.append(int(room_id))
-        if days and days > 0:
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(float(since_ts))
+        elif days and days > 0:
             clauses.append("ts >= ?")
             params.append(time.time() - int(days) * 86400)
         return (" WHERE " + " AND ".join(clauses) if clauses else ""), params

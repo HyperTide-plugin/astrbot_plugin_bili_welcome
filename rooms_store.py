@@ -1,7 +1,7 @@
 """多直播间配置存储（rooms.json）。
 
 每个房间保存自己的房间号/主播 UID/启停/备注，以及可选的
-welcome / thanks / ai 覆盖配置；没有覆盖的字段回落到全局配置。
+welcome / thanks / ai / keyword_reply 覆盖配置；没有覆盖的字段回落到全局配置。
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-OVERRIDE_GROUPS = ("welcome", "thanks", "ai")
+OVERRIDE_GROUPS = ("welcome", "thanks", "ai", "keyword_reply")
 
 
 def deep_merge(base: Any, override: Any) -> Any:
@@ -28,11 +28,12 @@ def deep_merge(base: Any, override: Any) -> Any:
     return result
 
 
-def new_room(room_id: int, anchor_uid: int = 0, note: str = "") -> dict[str, Any]:
+def new_room(room_id: int, anchor_uid: int = 0, note: str = "", anchor_name: str = "") -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex[:8],
         "room_id": int(room_id or 0),
         "anchor_uid": int(anchor_uid or 0),
+        "anchor_name": str(anchor_name or "").strip(),
         "enabled": True,
         "note": str(note or "").strip(),
         "overrides": {group: {} for group in OVERRIDE_GROUPS},
@@ -61,6 +62,7 @@ def normalize_room(raw: Any, index: int = 0) -> dict[str, Any] | None:
         "id": str(raw.get("id") or uuid.uuid4().hex[:8]),
         "room_id": room_id,
         "anchor_uid": anchor_uid,
+        "anchor_name": str(raw.get("anchor_name") or "").strip(),
         "enabled": bool(raw.get("enabled", True)),
         "note": str(raw.get("note") or ""),
         "overrides": normalized_overrides,

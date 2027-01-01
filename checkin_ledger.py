@@ -14,7 +14,7 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-__all__ = ["CheckinLedger", "CHECKIN_TZ", "checkin_day", "normalize_checkin_template"]
+__all__ = ["CheckinLedger", "CHECKIN_TZ", "checkin_day", "checkin_day_start", "normalize_checkin_template"]
 
 CHECKIN_TZ = timezone(timedelta(hours=8))
 
@@ -36,6 +36,13 @@ def checkin_day(ts: float | None = None, reset_hour: int = 4) -> date:
     value = time.time() if ts is None else float(ts)
     local = datetime.fromtimestamp(value, CHECKIN_TZ) - timedelta(hours=int(reset_hour))
     return local.date()
+
+
+def checkin_day_start(ts: float | None = None, reset_hour: int = 4) -> float:
+    """返回当前签到自然日（默认 04:00 开始）的起始时间戳。"""
+    value = time.time() if ts is None else float(ts)
+    day = checkin_day(value, reset_hour)
+    return datetime.combine(day, dt_time(hour=int(reset_hour)), tzinfo=CHECKIN_TZ).timestamp()
 
 
 SCHEMA = """
