@@ -291,6 +291,80 @@
       }
     }
   },
+  "checkin": {
+    "description": "直播间签到",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启签到系统",
+        "hint": "关闭后不自动签到，#签到 与 #签到榜 也不响应。",
+        "type": "bool",
+        "default": true
+      },
+      "auto_on_enter": {
+        "description": "进入直播间自动签到",
+        "hint": "所有观众进入直播间时自动签到；每个房间每天只记录一次。",
+        "type": "bool",
+        "default": true
+      },
+      "auto_reply": {
+        "description": "自动签到首次回复",
+        "hint": "当天第一次自动签到成功时回复弹幕；重复进房静默。",
+        "type": "bool",
+        "default": true
+      },
+      "require_medal": {
+        "description": "要求本直播间灯牌",
+        "hint": "只有佩戴当前主播粉丝勋章（灯牌）且等级达到要求的用户才记录签到。",
+        "type": "bool",
+        "default": true
+      },
+      "medal_min_level": {
+        "description": "最低灯牌等级",
+        "hint": "默认 1 级；require_medal 开启时生效。",
+        "type": "int",
+        "default": 1,
+        "slider": {
+          "min": 1,
+          "max": 40,
+          "step": 1
+        }
+      },
+      "reset_hour": {
+        "description": "每日刷新小时",
+        "hint": "按 Asia/Shanghai 时间计算，默认 04:00 开始新一天。",
+        "type": "int",
+        "default": 4,
+        "slider": {
+          "min": 0,
+          "max": 23,
+          "step": 1
+        }
+      },
+      "leaderboard_size": {
+        "description": "WebUI 签到榜数量",
+        "type": "int",
+        "default": 10,
+        "slider": {
+          "min": 3,
+          "max": 100,
+          "step": 1
+        }
+      },
+      "success_template": {
+        "description": "签到成功回复模板",
+        "hint": "变量：{uname} {uid} {room_id} {today} {date} {streak} {total}。建议使用“打卡”等短文案并控制在 20 字内。",
+        "type": "text",
+        "default": "打卡成功！连签{streak}天，累计{total}天"
+      },
+      "already_template": {
+        "description": "今日已签到回复模板",
+        "hint": "变量：{uname} {uid} {room_id} {today} {date} {streak} {total}。建议使用“打卡”等短文案并控制在 20 字内。",
+        "type": "text",
+        "default": "今日已打卡，连签{streak}天，累计{total}天"
+      }
+    }
+  },
   "ai": {
     "description": "AI 欢迎语",
     "type": "object",

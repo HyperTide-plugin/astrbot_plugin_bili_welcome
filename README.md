@@ -79,6 +79,36 @@ WebUI「欢迎」页提供 UID 定制欢迎卡片：
 - 支持欢迎变量：`{uname}`、`{uid}`、`{room_id}`、`{guard}`、`{up_name}`、`{time}`
 - 底层保存在 `welcome.uid_templates`，格式为 `UID => 模板`
 
+## 直播间签到
+
+签到按直播间独立统计，同一用户在不同直播间分别计算今日/连签/累计。
+
+- 观众需佩戴当前直播间主播的粉丝勋章（灯牌），且等级不低于 `checkin.medal_min_level`（默认 1 级）；`checkin.require_medal` 可关闭此限制
+- 满足灯牌条件的观众进入直播间自动签到；当天首次自动签到成功回复弹幕，重复进房静默
+- 直播间内添加主播粉丝团（获得粉丝勋章）、开通大航海或投喂粉丝团灯牌礼物时直接签到，不受进房自动签到开关限制
+- 未佩戴本房间灯牌的用户发送 `#签到` 会收到点亮提示，不记录签到
+- 直播弹幕 `#签到`：任何时候都回复今日是否签到、连签天数、累计天数
+- 直播弹幕 `#签到榜`：当前直播间排行榜，按累计签到天数优先、连签次级排序；弹幕显示前 3 名
+- 每个签到自然日按 `Asia/Shanghai` 的 `checkin.reset_hour`（默认 04:00）切换
+- 不发放积分或礼物奖励
+- 沿用 `danmaku_commands` 的前缀和冷却配置
+
+默认回复使用短文案「打卡成功！连签X天，累计Y天」/「今日已打卡，连签X天，累计Y天」，避免 B 站直播弹幕拦截“签到”类词语；旧配置中的“签到”在启动时和 WebUI 读取配置时都会自动替换为“打卡”。如仍被过滤，可在「签到」配置里把模板改得更短或换用其他措辞。
+
+礼物账本和签到账本会在用户下次产生对应事件时同步更新该 UID 的历史昵称，排行榜、用户列表和最近记录使用最新昵称。
+
+WebUI「签到」页提供：
+
+- 签到配置（开关、进入自动签到、首次自动回复、刷新小时、榜单数量、回复模板）
+- 房间筛选与今日/近 7 天/近 30 天/全部时间查询
+- 今日签到人数、记录数、去重用户数、最高连签
+- 累计/连签排行榜与签到记录
+- 管理员补签（仅最近 7 个自然日）与重置指定用户在该房间的全部签到记录（二次确认）
+
+数据文件：`data/plugin_data/astrbot_plugin_bili_welcome/checkins.db`。
+
+回复模板变量：`{uname}`、`{uid}`、`{room_id}`、`{today}`、`{date}`、`{streak}`、`{total}`。
+
 ## 礼物计费与盲盒账本
 
 插件会将 `SEND_GIFT` / `SEND_GIFT_V2` 礼物事件写入 SQLite 账本，记录：
@@ -249,6 +279,7 @@ effective = global_default <- room.overrides
 | `welcome` | 欢迎开关、模板、冷却、大航海模板、忽略 UID |
 | `thanks` | 关注/分享/礼物/上舰/点赞开关与模板 |
 | `keyword_reply` | 关键词回复开关、冷却、规则文本 |
+| `checkin` | 签到开关、自动签到、首次自动回复、灯牌要求与最低等级、刷新小时、榜单数量、回复模板 |
 | `gift_notify` | 礼物价值播报开关、阈值、普通/盲盒模板；开启后替代普通礼物感谢 |
 | `danmaku_commands` | 弹幕查询开关、前缀、冷却 |
 | `ai` | AI 接入方式、提供商、Base URL、API Key、模型、提示词、字数、超时 |
@@ -311,6 +342,7 @@ data/plugin_data/astrbot_plugin_bili_welcome/credential.json
 | `rooms.json` | 多房间配置与模板覆盖 |
 | `credential.json` | B 站登录凭据，权限尽量 600 |
 | `gifts.db` | 礼物计费与盲盒盈亏 SQLite 账本 |
+| `checkins.db` | 直播间签到记录 SQLite 账本 |
 | `qr.png` | 临时登录二维码 |
 
 安全约束：
@@ -342,7 +374,7 @@ python -m unittest discover -s tests -v
 语法检查：
 
 ```bash
-python -m py_compile main.py page_api.py rooms_store.py keywords.py gift_ledger.py bili_client.py bili_auth.py bili_proto.py templates.py
+python -m py_compile main.py page_api.py rooms_store.py keywords.py gift_ledger.py checkin_ledger.py bili_client.py bili_auth.py bili_proto.py templates.py
 node --check views/dashboard/app.js
 ```
 
@@ -355,6 +387,7 @@ node --check views/dashboard/app.js
 ├── rooms_store.py
 ├── keywords.py
 ├── gift_ledger.py
+├── checkin_ledger.py
 ├── bili_client.py
 ├── bili_auth.py
 ├── bili_proto.py

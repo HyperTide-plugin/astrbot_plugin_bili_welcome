@@ -17,6 +17,7 @@ from astrbot.api.web import error_response, json_response, request
 
 from .bili_client import BiliApi, BiliAuthError, BiliQrLogin, BiliSendError, Credential
 from .keywords import group_keyword_rules, parse_keyword_rules, serialize_keyword_rules
+from .checkin_ledger import normalize_checkin_template
 from .uid_welcome import parse_uid_welcome, serialize_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
@@ -122,6 +123,9 @@ class BiliWelcomePageApi:
             ("/keywords/save", self.save_keywords, ["POST"], "Save keyword reply rules"),
             ("/uid-welcome", self.get_uid_welcome, ["GET"], "List UID welcome rules"),
             ("/uid-welcome/save", self.save_uid_welcome, ["POST"], "Save UID welcome rules"),
+            ("/checkin/overview", self.get_checkin_overview, ["GET"], "Check-in overview"),
+            ("/checkin/backfill", self.backfill_checkin, ["POST"], "Backfill a check-in"),
+            ("/checkin/reset", self.reset_checkin, ["POST"], "Reset user check-ins"),
             ("/gifts/overview", self.gift_overview, ["GET"], "Gift and blind box ledger"),
             ("/ai/test", self.test_ai, ["POST"], "Test AI welcome generation"),
             ("/rooms", self.get_rooms, ["GET"], "List rooms"),
@@ -161,6 +165,8 @@ class BiliWelcomePageApi:
                     out[key] = build(field["items"], path)
                     continue
                 value = self.plugin._cfg(".".join(path), field.get("default"))
+                if path == ("checkin", "success_template") or path == ("checkin", "already_template"):
+                    value = normalize_checkin_template(value)
                 out[key] = "" if field.get("secret") else value
             return out
 
@@ -220,7 +226,7 @@ class BiliWelcomePageApi:
                 "values": self._values(),
                 "secrets": self._secrets(),
                 "groups": GROUP_LABELS,
-                "plugin": {"name": PLUGIN_NAME, "version": "1.8.6"},
+                "plugin": {"name": PLUGIN_NAME, "version": "1.10.1"},
             }
         )
 
@@ -624,6 +630,106 @@ class BiliWelcomePageApi:
         except Exception as exc:  # noqa: BLE001
             return error_response(f"保存失败：{type(exc).__name__}: {exc}", status_code=500)
         return json_response({"saved": bool(saved), "enabled": enabled, "rules": parse_uid_welcome(text), "raw": text})
+
+    async def get_checkin_overview(self):
+        room_raw = str(request.query.get("room_id", "") or "").strip()
+        uid_raw = str(request.query.get("uid", "") or "").strip()
+        try:
+            days = int(request.query.get("days", 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+        room_id = int(room_raw) if room_raw.isdigit() else None
+        uid: int | None = None
+        user_name = ""
+        if uid_raw:
+            if uid_raw.isdigit():
+                uid = int(uid_raw)
+            else:
+                uid, user_name = await self.plugin.gift_find_user(uid_raw)
+                if uid is None:
+                    return error_response("没有找到该用户的签到记录", status_code=404)
+        reset_hour = self.plugin._cfg_int("checkin.reset_hour", 4)
+        limit = max(3, min(100, self.plugin._cfg_int("checkin.leaderboard_size", 10)))
+        summary = await self.plugin._checkins.summary(room_id=room_id, days=days, reset_hour=reset_hour)
+        leaderboard = await self.plugin._checkins.leaderboard(room_id=room_id, limit=limit, reset_hour=reset_hour)
+        records = await self.plugin._checkins.records(
+            room_id=room_id,
+            uid=uid,
+            days=days,
+            limit=100,
+            reset_hour=reset_hour,
+        )
+        options: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for room in self.plugin._rooms.values():
+            rid = int(room.real_room_id or room.room_id or 0)
+            if rid <= 0 or rid in seen:
+                continue
+            seen.add(rid)
+            options.append({"room_id": rid, "label": room.note or f"房间 {rid}"})
+        labels = {int(item["room_id"]): item["label"] for item in options}
+        for rid in await self.plugin._checkins.room_ids():
+            if rid in seen:
+                continue
+            seen.add(rid)
+            label = "未关联房间" if rid == 0 else f"历史房间 {rid}"
+            options.append({"room_id": rid, "label": label})
+            labels[rid] = label
+        for item in leaderboard:
+            item.setdefault("uname", f"UID {item.get('uid')}")
+        return json_response(
+            {
+                "summary": summary,
+                "leaderboard": leaderboard,
+                "records": records,
+                "room_options": options,
+                "selected_room": room_id,
+                "uid": uid,
+                "user_name": user_name,
+                "today": summary.get("today"),
+            }
+        )
+
+    async def backfill_checkin(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少补签参数", status_code=400)
+        try:
+            room_id = int(payload.get("room_id"))
+            uid = int(payload.get("uid"))
+            date_text = str(payload.get("date") or "").strip()
+        except (TypeError, ValueError):
+            return error_response("房间号、UID、日期不能为空", status_code=400)
+        if room_id < 0 or uid <= 0 or not date_text:
+            return error_response("房间号、UID、日期不合法", status_code=400)
+        reset_hour = self.plugin._cfg_int("checkin.reset_hour", 4)
+        try:
+            result = await self.plugin._checkins.backfill(
+                room_id=room_id,
+                uid=uid,
+                uname=str(payload.get("uname") or ""),
+                date_text=date_text,
+                reset_hour=reset_hour,
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        if not result.get("created"):
+            return error_response("该用户当天已经签到，无需补签", status_code=409)
+        return json_response({"ok": True, "result": result})
+
+    async def reset_checkin(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("缺少重置参数", status_code=400)
+        try:
+            room_id = int(payload.get("room_id"))
+            uid = int(payload.get("uid"))
+        except (TypeError, ValueError):
+            return error_response("房间号和 UID 不能为空", status_code=400)
+        if room_id < 0 or uid <= 0:
+            return error_response("房间号或 UID 不合法", status_code=400)
+        deleted = await self.plugin._checkins.reset(room_id=room_id, uid=uid)
+        return json_response({"ok": True, "deleted": deleted})
 
     async def get_providers(self):
         providers = []

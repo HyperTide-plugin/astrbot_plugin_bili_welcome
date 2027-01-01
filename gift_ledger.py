@@ -157,6 +157,8 @@ class GiftLedger:
             str(event.cmd or ""),
         )
         with self._connection() as conn:
+            if event.uname:
+                conn.execute("UPDATE gift_records SET uname=? WHERE uid=?", (str(event.uname), int(event.uid)))
             if batch_id:
                 row = conn.execute(
                     "SELECT id, gift_num, value_coin, box_cost, net_coin FROM gift_records "

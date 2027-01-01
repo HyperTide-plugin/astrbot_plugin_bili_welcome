@@ -36,6 +36,7 @@ from .bili_client import (
 from .page_api import BiliWelcomePageApi
 from .keywords import match_keyword_rule, parse_keyword_rules
 from .gift_ledger import GiftLedger, gift_value_coin
+from .checkin_ledger import CheckinLedger, normalize_checkin_template
 from .uid_welcome import match_uid_welcome, parse_uid_welcome
 from .rooms_store import (
     OVERRIDE_GROUPS,
@@ -166,12 +167,13 @@ class RoomRuntime:
     PLUGIN_NAME,
     "HyperTide-Plugin",
     "B站多直播间自动欢迎/感谢：UID 反查房间号、扫码登录、模板与 AI 文案",
-    "1.8.6",
+    "1.10.1",
 )
 class BiliWelcomePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context)
         self.config: dict[str, Any] = config or {}
+        self._migrate_checkin_config()
         self._data_dir = Path(get_astrbot_data_path()) / "plugin_data" / PLUGIN_NAME
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._cred_path = self._data_dir / "credential.json"
@@ -181,6 +183,11 @@ class BiliWelcomePlugin(Star):
             self._ledger.init()
         except Exception as exc:  # noqa: BLE001
             logger.warning("[BiliWelcome] 初始化礼物账本失败: %s", exc)
+        self._checkins = CheckinLedger(self._data_dir / "checkins.db")
+        try:
+            self._checkins.init()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[BiliWelcome] 初始化签到账本失败: %s", exc)
 
         self._credential = self._load_credential()
         self._account_name = ""
@@ -214,6 +221,17 @@ class BiliWelcomePlugin(Star):
             logger.warning("[BiliWelcome] WebUI 接口注册失败: %s", exc)
 
     # ------------------------------------------------------------------ 配置
+    def _migrate_checkin_config(self) -> None:
+        checkin = self.config.get("checkin") if isinstance(self.config, dict) else None
+        if not isinstance(checkin, dict):
+            return
+        for key in ("success_template", "already_template"):
+            value = checkin.get(key)
+            if isinstance(value, str):
+                normalized = normalize_checkin_template(value)
+                if normalized != value:
+                    checkin[key] = normalized
+
     def _cfg(self, path: str, default: Any = None) -> Any:
         current: Any = self.config
         for key in path.split("."):
@@ -816,12 +834,14 @@ class BiliWelcomePlugin(Star):
             return False
         parts = body.split()
         head = parts[0]
-        if head not in ("礼物", "盲盒", "记录", "查询", "礼物榜", "账单榜"):
+        if head not in ("礼物", "盲盒", "记录", "查询", "礼物榜", "账单榜", "签到", "签到榜"):
             return False
         cooldown = max(0, self._cfg_int("danmaku_commands.cooldown", 10))
         if not self._cooldown_ok(room.last_danmaku_cmd, (event.uid, head), cooldown):
             return True
         try:
+            if head in ("签到", "签到榜"):
+                return await self._handle_checkin_command(room, event, head)
             room_filter = int(room.real_room_id or room.room_id or 0) or None
             if head in ("礼物榜", "账单榜"):
                 users = await self._ledger.users(room_id=room_filter, limit=3)
@@ -853,6 +873,110 @@ class BiliWelcomePlugin(Star):
             logger.debug("[BiliWelcome] 弹幕礼物查询失败: %s", exc)
         return True
 
+    def _checkin_room_id(self, room: RoomRuntime) -> int:
+        return int(room.real_room_id or room.room_id or 0)
+
+    def _has_room_medal(self, room: RoomRuntime, event: LiveEvent) -> bool:
+        if not self._cfg_bool("checkin.require_medal", True):
+            return True
+        min_level = max(1, self._cfg_int("checkin.medal_min_level", 1))
+        if int(event.medal_level or 0) < min_level:
+            return False
+        medal_uid = int(event.medal_uid or 0)
+        if medal_uid <= 0:
+            return False
+        anchor_uid = int(room.anchor_uid or 0)
+        return not anchor_uid or medal_uid == anchor_uid
+
+    @staticmethod
+    def _is_fan_club_gift(event: LiveEvent) -> bool:
+        name = str(event.gift_name or "")
+        return "粉丝团" in name or "灯牌" in name
+
+    async def _checkin_once(
+        self,
+        room: RoomRuntime,
+        event: LiveEvent,
+        source: str,
+        force: bool = False,
+    ) -> tuple[dict[str, Any], str] | None:
+        if not self._cfg_bool("checkin.enabled", True):
+            return None
+        if not force and not self._has_room_medal(room, event):
+            return None
+        reset_hour = self._cfg_int("checkin.reset_hour", 4)
+        stats = await self._checkins.checkin(
+            self._checkin_room_id(room),
+            event.uid,
+            event.uname,
+            ts=event.ts or time.time(),
+            source=source,
+            reset_hour=reset_hour,
+        )
+        context = self._ctx(room, event)
+        context.update(
+            {
+                "today": "已打卡" if stats.get("today_checked") else "未打卡",
+                "date": stats.get("date") or "",
+                "streak": stats.get("streak") or 0,
+                "total": stats.get("total") or 0,
+            }
+        )
+        template_key = "success_template" if stats.get("created") else "already_template"
+        default = (
+            "打卡成功！连签{streak}天，累计{total}天"
+            if stats.get("created")
+            else "今日已打卡，连签{streak}天，累计{total}天"
+        )
+        template = normalize_checkin_template(self._cfg(f"checkin.{template_key}", default) or default)
+        return stats, self._render(template, context)
+
+    async def _auto_checkin(self, room: RoomRuntime, event: LiveEvent, force: bool = False) -> None:
+        if not self._cfg_bool("checkin.enabled", True):
+            return
+        if not force and not self._cfg_bool("checkin.auto_on_enter", True):
+            return
+        try:
+            result = await self._checkin_once(room, event, "auto" if not force else "medal_join", force=force)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[BiliWelcome] 自动签到失败: %s", exc)
+            return
+        if result and result[0].get("created") and self._cfg_bool("checkin.auto_reply", True):
+            self._enqueue(room, result[1], f"签到 {event.uname}")
+
+    async def _handle_checkin_command(self, room: RoomRuntime, event: LiveEvent, head: str) -> bool:
+        if not self._cfg_bool("checkin.enabled", True):
+            return False
+        if head == "签到":
+            try:
+                result = await self._checkin_once(room, event, "danmaku")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[BiliWelcome] 弹幕签到失败: %s", exc)
+                self._enqueue(room, "打卡失败，请稍后再试", "签到")
+                return True
+            if result:
+                self._enqueue(room, result[1], f"签到 {event.uname}")
+            elif not self._has_room_medal(room, event):
+                self._enqueue(room, "点亮本房间灯牌后才能打卡", "签到")
+            return True
+        if head == "签到榜":
+            reset_hour = self._cfg_int("checkin.reset_hour", 4)
+            board = await self._checkins.leaderboard(
+                room_id=self._checkin_room_id(room),
+                limit=3,
+                reset_hour=reset_hour,
+            )
+            if not board:
+                self._enqueue(room, "暂无打卡记录", "签到榜")
+                return True
+            parts = [
+                f"{index}.{item.get('uname')} 累计{item.get('total')}天/连签{item.get('streak')}天"
+                for index, item in enumerate(board, start=1)
+            ]
+            self._enqueue(room, clamp_text("打卡榜：" + " ".join(parts), self._cfg_int("send.max_chars", 20)), "签到榜")
+            return True
+        return False
+
     async def _process_event(self, room: RoomRuntime, event: LiveEvent) -> None:
         async with self._event_sem:
             try:
@@ -879,6 +1003,12 @@ class BiliWelcomePlugin(Star):
 
         now = time.time()
         kind = event.kind
+
+        if kind == "medal_gain":
+            if room.anchor_uid and event.medal_uid and int(event.medal_uid) != int(room.anchor_uid):
+                return
+            await self._auto_checkin(room, event, force=True)
+            return
 
         if kind == "danmaku":
             text = str(event.raw_text or "").strip()
@@ -907,6 +1037,7 @@ class BiliWelcomePlugin(Star):
             return
 
         if kind == "enter":
+            await self._auto_checkin(room, event)
             if not self._room_cfg(room, "welcome", "enabled", True):
                 return
             if not self._cooldown_ok(room.last_welcome, event.uid, self._room_cfg(room, "welcome", "welcome_cooldown", 600)):
@@ -946,9 +1077,12 @@ class BiliWelcomePlugin(Star):
 
         elif kind == "gift":
             await self._record_gift(room, event)
+            if self._is_fan_club_gift(event):
+                await self._auto_checkin(room, event, force=True)
             self._queue_gift_batch(room, event)
 
         elif kind == "guard_enter":
+            await self._auto_checkin(room, event)
             if not self._room_cfg(room, "welcome", "guard_enabled", True):
                 return
             if not self._cooldown_ok(room.last_welcome, event.uid, self._room_cfg(room, "welcome", "welcome_cooldown", 600)):
@@ -966,6 +1100,7 @@ class BiliWelcomePlugin(Star):
 
         elif kind == "guard_buy":
             await self._record_gift(room, event)
+            await self._auto_checkin(room, event, force=True)
             if not self._room_cfg(room, "thanks", "guard_buy_enabled", True):
                 return
             guard = int(event.guard_level or 0)

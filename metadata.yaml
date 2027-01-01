@@ -3,7 +3,7 @@ display_name: B站直播欢迎助手
 author: HyperTide-Plugin
 desc: B站直播间自动欢迎/感谢：进房欢迎、关注/分享/礼物/上舰/点赞感谢，支持扫码登录、模板与 AI 文案、断线重连和发送限流。
 short_desc: B站直播进房欢迎与关注/礼物/上舰/点赞感谢，支持扫码登录与 AI 文案。
-version: 1.8.6
+version: 1.10.1
 category: 娱乐
 tags:
   - B站
@@ -19,7 +19,7 @@ help: |
   /biliwelcome gift [UID/昵称] [room=房间号] — 礼物/盲盒账本
   /biliwelcome gifts [room=房间号] — 用户盲盒盈亏排行
   /biliwelcome login — 扫码登录 B 站账号
-  直播弹幕：#礼物 / #礼物榜 — 查询礼物与盲盒盈亏
+  直播弹幕：#礼物 / #礼物榜 / #签到 / #签到榜 — 查询与签到
   /biliwelcome recent [n] — 最近事件
   /biliwelcome help — 帮助
 astrbot_version: ">=4.16,<5"

@@ -1,4 +1,4 @@
-﻿"""B 站直播弹幕客户端：HTTP API、WBI 签名、WebSocket、扫码登录、发送弹幕。
+"""B 站直播弹幕客户端：HTTP API、WBI 签名、WebSocket、扫码登录、发送弹幕。
 
 协议实现参考了 MIT 许可的 astrbot_plugin_live_stream_companion（见
 THIRD_PARTY_NOTICES.md），并按本插件需要做了精简与发送/扫码扩展。
@@ -106,6 +106,8 @@ class LiveEvent:
     ts: float = field(default_factory=time.time)
     guard_level: int = 0
     medal_level: int = 0
+    medal_uid: int = 0
+    medal_name: str = ""
     gift_name: str = ""
     gift_num: int = 0
     price: float = 0.0
@@ -130,6 +132,9 @@ class LiveEvent:
             "uname": self.uname,
             "ts": self.ts,
             "guard_level": self.guard_level,
+            "medal_level": self.medal_level,
+            "medal_uid": self.medal_uid,
+            "medal_name": self.medal_name,
             "gift_name": self.gift_name,
             "gift_num": self.gift_num,
             "price": self.price,
@@ -669,11 +674,21 @@ class LiveClient:
                 return []
             if not content or uid <= 0 or not uname:
                 return []
+            medal_level = 0
+            medal_uid = 0
+            medal_name = ""
+            if len(info) > 3 and isinstance(info[3], list) and len(info[3]) > 12:
+                medal_level = _safe_int(info[3][0])
+                medal_name = str(info[3][1] or "")
+                medal_uid = _safe_int(info[3][12])
             return [
                 LiveEvent(
                     kind="danmaku",
                     uid=uid,
                     uname=uname,
+                    medal_level=medal_level,
+                    medal_uid=medal_uid,
+                    medal_name=medal_name,
                     raw_text=content,
                     cmd=cmd,
                 )
@@ -686,6 +701,8 @@ class LiveClient:
             if not uid or not uname or msg_type not in (1, 2, 3):
                 return []
             kind = {1: "enter", 2: "follow", 3: "share"}[msg_type]
+            medal = data.get("fans_medal")
+            medal = medal if isinstance(medal, dict) else {}
             return [
                 LiveEvent(
                     kind=kind,
@@ -693,6 +710,9 @@ class LiveClient:
                     uname=uname,
                     ts=float(_safe_int(data.get("timestamp")) or time.time()),
                     guard_level=_safe_int(data.get("privilege_type")),
+                    medal_level=_safe_int(medal.get("medal_level")),
+                    medal_uid=_safe_int(medal.get("target_id")),
+                    medal_name=str(medal.get("medal_name") or ""),
                     cmd=cmd,
                 )
             ]
@@ -716,6 +736,7 @@ class LiveClient:
                     ts=float(_safe_int(decoded.get("timestamp")) or time.time()),
                     guard_level=_safe_int(decoded.get("guard_level")),
                     medal_level=_safe_int(decoded.get("medal_level")),
+                    medal_uid=_safe_int(decoded.get("ruid")),
                     cmd=cmd,
                 )
             ]
@@ -794,6 +815,30 @@ class LiveClient:
                     )
                 )
             return events
+
+        if cmd == "MESSAGEBOX_USER_GAIN_MEDAL":
+            uid = _safe_int(data.get("uid"))
+            up_uid = _safe_int(data.get("up_uid"))
+            if not uid or not up_uid:
+                return []
+            uname = str(
+                data.get("fan_name")
+                or data.get("uname")
+                or data.get("username")
+                or f"UID {uid}"
+            )
+            return [
+                LiveEvent(
+                    kind="medal_gain",
+                    uid=uid,
+                    uname=uname,
+                    ts=time.time(),
+                    medal_level=_safe_int(data.get("medal_level")),
+                    medal_uid=up_uid,
+                    medal_name=str(data.get("medal_name") or ""),
+                    cmd=cmd,
+                )
+            ]
 
         if cmd == "GUARD_BUY":
             uid = _safe_int(data.get("uid"))
